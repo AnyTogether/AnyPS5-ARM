@@ -14,6 +14,16 @@ public enum KeyRepeat {
     public static let fastInterval: TimeInterval = 0.06
     /// Repeats at `interval` before the pace picks up.
     public static let fastAfter = 6
+    /// How late a repeat may fire before it is taken for a stall of the interface and dropped. A
+    /// frozen interface cannot read the key's release (or the stick's return) queued behind it, so
+    /// the timer ran out first and moved the selection once more for a press that had ended.
+    public static let stall: TimeInterval = 0.20
+
+    /// A repeat that was due at `due` and fires at `now` (both on one clock that only goes
+    /// forward) came after a stall: it moves nothing, and the wait starts over.
+    public static func stalled(due: TimeInterval, now: TimeInterval) -> Bool {
+        now - due > stall
+    }
 
     /// The wait before repeat number `repeatNumber` (1 is the first) since the move before it;
     /// `first` in place of `firstDelay` before the first (the stick's up and down, StickGate).
