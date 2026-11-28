@@ -19,6 +19,17 @@ final class KeyRepeatTests: XCTestCase {
         XCTAssertTrue(zip(times, times.dropFirst()).allSatisfy { $0 < $1 })
         XCTAssertTrue(KeyRepeat.times(within: 0.39).count == 1, "a tap is one move")
     }
+
+    func testARepeatFiringLongAfterItWasDueIsTakenForAStall() {
+        XCTAssertEqual(KeyRepeat.stall, 0.20, accuracy: 1e-9, "the Desktop launcher's KeyRepeat.stall")
+        // A timer a frame or two late still moves.
+        XCTAssertFalse(KeyRepeat.stalled(due: 10.0, now: 10.0))
+        XCTAssertFalse(KeyRepeat.stalled(due: 10.0, now: 10.05))
+        XCTAssertFalse(KeyRepeat.stalled(due: 10.0, now: 10.19))
+        // Fired after a freeze of about a second: dropped.
+        XCTAssertTrue(KeyRepeat.stalled(due: 10.0, now: 10.21))
+        XCTAssertTrue(KeyRepeat.stalled(due: 10.0, now: 10.9))
+    }
 }
 
 final class StickGateTests: XCTestCase {

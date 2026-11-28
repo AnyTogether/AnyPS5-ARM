@@ -565,11 +565,17 @@ final class Input {
     }
 
     private func scheduleRepeat() {
-        repeatTimer = Timer.scheduledTimer(withTimeInterval: KeyRepeat.delay(beforeRepeat: repeats + 1, firstDelay: heldFirstDelay), repeats: false) { [weak self] _ in
+        let wait = KeyRepeat.delay(beforeRepeat: repeats + 1, firstDelay: heldFirstDelay)
+        let due = ProcessInfo.processInfo.systemUptime + wait
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let held = self.held else { return }
                 // The hold ends when a dialog or a binding takes the keys, or the launcher goes behind.
                 guard NSApp.isActive, self.capture == nil, NSApp.modalWindow == nil else { return self.hold(nil) }
+                // The interface stalled (a freeze, a long frame) and this fired long after it was
+                // due: the release that ended the hold may be waiting just behind it. Nothing moves;
+                // the wait starts over, and a direction really still held goes on repeating after it.
+                if KeyRepeat.stalled(due: due, now: ProcessInfo.processInfo.systemUptime) { return self.scheduleRepeat() }
                 self.repeats += 1
                 self.dispatch(held, repeat: true)
                 self.scheduleRepeat()
