@@ -1411,7 +1411,7 @@ int PlaceHintInReservation(void* addr, size_t len, int flags) {
     return flags | GuestMapFixedFlag;
 }
 
-int DoMapDirect(void** addr, size_t len, int prot, int flags, int64_t physStart, size_t alignment) {
+static int DoMapDirectImpl(void** addr, size_t len, int prot, int flags, int64_t physStart, size_t alignment) {
     ValidateOutput(addr);
     ValidateAlignment(alignment);
     if (len == 0 || (len & (PS5_PAGE_SIZE - 1)) != 0) return SCE_KERNEL_ERROR_EINVAL;
@@ -1447,6 +1447,15 @@ int DoMapDirect(void** addr, size_t len, int prot, int flags, int64_t physStart,
     RecordProtection(mapped, len, prot);
     Trace("map direct %p+0x%zx phys=0x%llx prot=0x%x flags=0x%x align=0x%zx", mapped, len, static_cast<unsigned long long>(physStart), prot, flags, alignment);
     return 0;
+}
+
+int DoMapDirect(void** addr, size_t len, int prot, int flags, int64_t physStart, size_t alignment) {
+    void* const requested = addr ? *addr : nullptr;
+    const int result = DoMapDirectImpl(addr, len, prot, flags, physStart, alignment);
+    if (result != 0)
+        Trace("map direct %p+0x%zx phys=0x%llx prot=0x%x flags=0x%x align=0x%zx failed: 0x%x", requested, len,
+            static_cast<unsigned long long>(physStart), prot, flags, alignment, static_cast<unsigned>(result));
+    return result;
 }
 
 static int MapAnonymous(void** addr, size_t len, int prot, int flags, size_t alignment, bool exclusive, bool zero) {
@@ -1901,7 +1910,7 @@ int DoMunmap(void* addr, size_t len) {
     return 0;
 }
 
-int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment) {
+static int DoReserveVirtualImpl(void** addr, size_t len, int flags, size_t alignment) {
     ValidateOutput(addr);
     if (len == 0 || (len & (PS5_PAGE_SIZE - 1)) != 0) return SCE_KERNEL_ERROR_EINVAL;
     GuestAllocations::Mutation mutation;
@@ -1922,6 +1931,8 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment) {
         if (GuestArena::GuestArenaAvailable_nid_postfix() &&
             GuestArena::GuestArenaNextUsed_nid_no_patch(reinterpret_cast<std::uintptr_t>(*addr), &usedStart, &usedEnd) &&
             usedStart < reinterpret_cast<std::uintptr_t>(*addr) + len && reinterpret_cast<std::uintptr_t>(*addr) < usedEnd) {
+            Trace("reserve %p+0x%zx blocked by used range 0x%llx-0x%llx", *addr, len,
+                static_cast<unsigned long long>(usedStart), static_cast<unsigned long long>(usedEnd));
             return SCE_KERNEL_ERROR_ENOMEM;
         }
     }
@@ -1946,6 +1957,13 @@ int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment) {
     RecordReservation(mapped, len);
     Trace("reserve %p+0x%zx flags=0x%x align=0x%zx", mapped, len, flags, alignment);
     return 0;
+}
+
+int DoReserveVirtual(void** addr, size_t len, int flags, size_t alignment) {
+    void* const requested = addr ? *addr : nullptr;
+    const int result = DoReserveVirtualImpl(addr, len, flags, alignment);
+    if (result != 0) Trace("reserve %p+0x%zx flags=0x%x failed: 0x%x", requested, len, flags, static_cast<unsigned>(result));
+    return result;
 }
 
 void CreateDirectMemoryBacking(int64_t start, size_t len) {
