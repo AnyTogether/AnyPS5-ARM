@@ -5544,7 +5544,7 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
     if (const auto rewrite = rewriteLastProvokingVertex(context, state, draw, shaders)) {
         prepared.rewrite = &*rewrite;
         if (prepareDraw(context, rewrite->state, rewrite->draw, shaders, snapshots, prepared)) recordPreparedDraw(context, rewrite->state, rewrite->draw, shaders, prepared);
-        return;
+        return prepared.inputs.result;
     }
     prepared.recipeOut = recipeOut;
     prepared.trace = trace;
