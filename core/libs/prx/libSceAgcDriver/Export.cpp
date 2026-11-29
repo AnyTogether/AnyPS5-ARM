@@ -3,6 +3,7 @@
 #include "prx/libkernel/include/Api.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <cstdio>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 
@@ -43,8 +44,29 @@ int APS5_VABI sceAgcDriverGetRegShadowInfoAgr(void* info) {
     NotImplemented_nid_no_patch(__func__);
 }
 
-int APS5_VABI sceAgcDriverGetReservedDmemForAgc(void) {
-    NotImplemented_nid_no_patch(__func__);
+int APS5_VABI sceAgcDriverGetReservedDmemForAgc(uint64_t* outAddress, uint32_t* outSize) {
+    // libSceAgcDriver.sprx (PPSA03671 fakelib), read from disassembly, not measured on a console:
+    // a null output returns 0x8A6D0003; otherwise mode 0 reports base 0xfe0000000 plus the reserved
+    // table's offset 0x40000 and size 0x1b0000. libSceAgc rejects a zero address or size.
+    // A console reports 0xfe0040000; on macOS a host region sits there in the guest arena, so the region is
+    // mapped wherever flexible memory lands and that address is reported. libSceAgc only uses the reported
+    // address and touches the region right after this call (PPSA03671 faults at +0x40 without it).
+    constexpr uint32_t ReservedSize = 0x1b0000u;
+    if (outAddress == nullptr || outSize == nullptr) return static_cast<int>(0x8A6D0003u);
+    struct Mapping { int result; uint64_t address; };
+    static const Mapping mapping = [] {
+        void* address = nullptr;
+        const int result = sceKernelMapFlexibleMemory(&address, ReservedSize, 0x33, 0);
+        if (result != 0 || address == nullptr) {
+            std::fprintf(stderr, "[agc] reserved dmem map of 0x%x bytes failed: 0x%x\n", ReservedSize, static_cast<unsigned>(result));
+            return Mapping{result != 0 ? result : static_cast<int>(0x8A6D0001u), 0};
+        }
+        std::fprintf(stderr, "[agc] reserved dmem mapped at %p, 0x%x bytes\n", address, ReservedSize);
+        return Mapping{0, reinterpret_cast<uint64_t>(address)};
+    }();
+    if (mapping.result != 0) return mapping.result;
+    *outAddress = mapping.address;
+    *outSize = ReservedSize;
     return 0;
 }
 
@@ -63,8 +85,13 @@ int APS5_VABI sceAgcDriverNotifyDefaultStates(void) {
     return 0;
 }
 
-int APS5_VABI sceAgcDriverPassInfoDownward(void) {
-    NotImplemented_nid_no_patch(__func__);
+int APS5_VABI sceAgcDriverPassInfoDownward(const void* entries, uint32_t count) {
+    // libSceAgcDriver.sprx (PPSA03671 fakelib), read from disassembly, not measured on a console: copies the
+    // value of each type-6 entry of 16-byte {type, value} pairs, the configured flexible memory size, page
+    // table statistics and a 0x38-byte kernel query into the driver context for the kernel side, and returns 0.
+    // The executor has no consumer for that block, so nothing is kept.
+    (void)entries;
+    (void)count;
     return 0;
 }
 
