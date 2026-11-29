@@ -75,7 +75,7 @@ public enum CustomRelinkerOptions {
     ]
     /// After these the rebuild writes no game, or one without its modules.
     public static let breaking: Set<String> = [
-        "--skip-sce-module", "--dry-run", "--autorun", "--verify-patches", "--verify-output", "--help", "--version",
+        "--skip-sce-module", "--dry-run", "--dry-run-json", "--autorun", "--verify-patches", "--verify-output", "--help", "--version",
     ]
     /// The options with a switch of their own on the page (RelinkerFlag).
     public static let switched: Set<String> = Set(RelinkerFlag.allCases.map(\.rawValue))

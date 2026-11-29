@@ -23,12 +23,13 @@ struct DecodedInstruction {
     [[nodiscard]] bool IsMcommit() const;
     [[nodiscard]] bool IsMovntss() const;
     [[nodiscard]] bool IsMovntsd() const;
-    [[nodiscard]] bool IsClflushopt() const;
     // Instructions recent Intel hosts have and Rosetta does not.
     [[nodiscard]] bool IsRdseed() const;
     [[nodiscard]] bool IsRdpid() const;
     [[nodiscard]] bool IsRdtscp() const;
     [[nodiscard]] bool IsClwb() const;
+    [[nodiscard]] bool IsClflush() const;
+    [[nodiscard]] bool IsClflushopt() const;
     [[nodiscard]] bool IsXsaveopt() const;
 
 private:
