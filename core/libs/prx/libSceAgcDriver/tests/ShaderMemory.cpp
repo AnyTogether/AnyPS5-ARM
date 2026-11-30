@@ -12712,7 +12712,9 @@ std::vector<std::uint32_t> gcnImageProgram(std::span<const std::uint32_t, 4> add
 
 ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, std::uint64_t address) {
     using namespace ShaderRecompiler;
-    static constexpr std::array<std::uint32_t, 7> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilitySampled1D, spv::CapabilityImage1D, spv::CapabilityImageQuery};
+    // StorageImageMultisample: without it the fork declares multisampled images single-sampled (for
+    // devices without shaderStorageImageMultisample), and the 2D MSAA load checks need the MSAA type.
+    static constexpr std::array<std::uint32_t, 8> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilitySampled1D, spv::CapabilityImage1D, spv::CapabilityImageQuery, spv::CapabilityStorageImageMultisample};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
     request.shader = {ShaderStage::Compute, address, code, 0, {}};
