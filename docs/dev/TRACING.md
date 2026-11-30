@@ -51,7 +51,7 @@ from the saved log.
 | `APS5_TRACE_DISPATCH_IO` | Compute dispatch queue, submission serial, shader and resources; value `2` also prints small user-data buffers. |
 | `APS5_TRACE_DRAW_CACHE` | Draw-cache lookups, hits, misses, and key differences, reported every ten seconds. |
 | `APS5_TRACE_DRAWS` | Draw inputs and per-draw timing phases. With `APS5_PROFILE_DRAW`, also prints the detailed draw lines. |
-| `APS5_TRACE_DRAW_PROGRAMS` | One line per draw listing selected shader stages, roles, code addresses and entry addresses. |
+| `APS5_TRACE_DRAW_PROGRAMS` | One line per draw listing selected shader stages, roles, code addresses and entry addresses. Mesh draws skipped on a device without mesh shaders print `[draw-programs] SKIPPED reason=...` and are counted per reason every ten seconds and at exit. |
 | `APS5_TRACE_FILL_COVER` | Initial fill/image coverage mismatches and refused image-layer clears. |
 | `APS5_TRACE_FLUSH` | Storage images flushed to guest memory and ranges left for the CPU. |
 | `APS5_TRACE_GPU` | Queue submissions, packet execution, waits and display-buffer scanouts. |
