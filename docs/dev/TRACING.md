@@ -65,6 +65,7 @@ from the saved log.
 | `APS5_TRACE_SHADOW` | Unit-shadow publish, seed, eviction and retirement events; a number limits publish output. |
 | `APS5_TRACE_SKIPS` | GPU operations skipped by diagnostics, with a bounded number of recompile-request dumps per reason. |
 | `APS5_TRACE_STAGING` | Distinct guest-buffer ranges admitted to the write-staging window. |
+| `APS5_TRACE_TABLE_CALLS` | Each call table a compute shader's `s_swappc_b64` reads its target from, and each distinct target in it: entry index and offset, raw entry, target address, whether the target was readable, pending GPU writes and its first four dwords. A target of zeros is marked, since zeros decode as VOP2 opcode 0. |
 | `APS5_TRACE_TEXTURES` | Sampled texture addresses, dimensions, format, tile mode, and how many of the bytes at offsets 0, 64, 128 and so on are nonzero. |
 | `APS5_TRACE_UNREADABLE` | Call sites that check inaccessible guest-memory ranges or fail to read them. |
 | `APS5_TRACE_UPLOAD` | Reasons storage-image data is uploaded again. |

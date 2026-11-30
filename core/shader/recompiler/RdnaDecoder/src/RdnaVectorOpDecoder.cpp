@@ -617,12 +617,17 @@ const TEntry* findVectorOpcodeEntry(const TEntry (&table)[Size], std::uint32_t e
 }
 
 template <typename TEntry, std::size_t Size>
-RdnaOpcode lookupVectorOpcode(const TEntry (&table)[Size], std::uint32_t encoding, const char* notSupportedReason) {
+RdnaOpcode lookupVectorOpcode(const TEntry (&table)[Size], std::uint32_t encoding, const char* notSupportedReason, std::uint32_t reportedOpcode) {
     const auto* entry = findVectorOpcodeEntry(table, encoding);
     if (entry == nullptr) {
-        throw std::invalid_argument(notSupportedReason);
+        throw std::invalid_argument(RdnaOpcodeRefusal(notSupportedReason, reportedOpcode));
     }
     return entry->opcode;
+}
+
+template <typename TEntry, std::size_t Size>
+RdnaOpcode lookupVectorOpcode(const TEntry (&table)[Size], std::uint32_t encoding, const char* notSupportedReason) {
+    return lookupVectorOpcode(table, encoding, notSupportedReason, encoding);
 }
 
 bool isVop2LiteralMadOpcode(std::uint32_t opcode) {
@@ -651,19 +656,19 @@ RdnaOpcode lookupVop3Opcode(std::uint32_t opcode) {
         return direct->opcode;
     }
     if (isVop3EncodedVopc(opcode)) {
-        return lookupVectorOpcode(vopcOpcodes, opcode, "VOP3 opcode is not implemented");
+        return lookupVectorOpcode(vopcOpcodes, opcode, "VOP3 opcode is not implemented", opcode);
     }
     if (isVop3EncodedVop2(opcode)) {
         const auto vop2Encoding = opcode - 0x100u;
         if (isUnsupportedVop3EncodedVop2Alias(vop2Encoding)) {
-            throw std::invalid_argument("VOP3 opcode is not implemented");
+            throw std::invalid_argument(RdnaOpcodeRefusal("VOP3 opcode is not implemented", opcode));
         }
-        return lookupVectorOpcode(vop2Opcodes, vop2Encoding, "VOP3 opcode is not implemented");
+        return lookupVectorOpcode(vop2Opcodes, vop2Encoding, "VOP3 opcode is not implemented", opcode);
     }
     if (isVop3EncodedVop1(opcode)) {
-        return lookupVectorOpcode(vop3EncodedVop1Opcodes, opcode - 0x180u, "VOP3 opcode is not implemented");
+        return lookupVectorOpcode(vop3EncodedVop1Opcodes, opcode - 0x180u, "VOP3 opcode is not implemented", opcode);
     }
-    throw std::invalid_argument("VOP3 opcode is not implemented");
+    throw std::invalid_argument(RdnaOpcodeRefusal("VOP3 opcode is not implemented", opcode));
 }
 
 RdnaOpcode lookupVintrpOpcode(std::uint32_t opcode) {
@@ -671,7 +676,7 @@ RdnaOpcode lookupVintrpOpcode(std::uint32_t opcode) {
         case 0x00u: return RdnaOpcode::VInterpP1F32;
         case 0x01u: return RdnaOpcode::VInterpP2F32;
         case 0x02u: return RdnaOpcode::VInterpMovF32;
-        default: throw std::invalid_argument("VINTRP opcode is not implemented");
+        default: throw std::invalid_argument(RdnaOpcodeRefusal("VINTRP opcode is not implemented", opcode));
     }
 }
 
@@ -1357,7 +1362,7 @@ void decodeVop1Dpp(std::uint32_t programCounter, std::span<const std::uint32_t> 
     } else if (form != 250u && acceptsDpp8(instruction.op)) {
         applyDpp8Modifier(instruction.source0, modifier, form == 234u);
     } else {
-        throw std::invalid_argument(form == 250u ? "DPP modifier is not supported for opcode" : "DPP8 modifier is not supported for opcode");
+        throw std::invalid_argument(RdnaOpcodeRefusal(form == 250u ? "DPP modifier is not supported for opcode" : "DPP8 modifier is not supported for opcode", instruction.opcodeId));
     }
     instruction.sourceCount = 1;
 
@@ -1462,7 +1467,7 @@ void validateVop2Sdwa(const RdnaInstruction& instruction, std::uint32_t opcode, 
 
     const auto* rule = findVop2SdwaRule(opcode);
     if (rule == nullptr) {
-        throw std::invalid_argument("VOP2 SDWA modifier is not supported for opcode");
+        throw std::invalid_argument(RdnaOpcodeRefusal("VOP2 SDWA modifier is not supported for opcode", opcode));
     }
     if (!isVop2SdwaDestinationSupported(*rule, fields)) {
         throw std::invalid_argument("VOP2 SDWA destination selector is not supported");
@@ -1551,7 +1556,7 @@ void decodeVop2Dpp(std::uint32_t programCounter, std::span<const std::uint32_t> 
     } else if (form != 250u && acceptsDpp8(instruction.op)) {
         applyDpp8Modifier(instruction.source0, modifier, form == 234u);
     } else {
-        throw std::invalid_argument(form == 250u ? "DPP modifier is not supported for opcode" : "DPP8 modifier is not supported for opcode");
+        throw std::invalid_argument(RdnaOpcodeRefusal(form == 250u ? "DPP modifier is not supported for opcode" : "DPP8 modifier is not supported for opcode", instruction.opcodeId));
     }
     const bool packedFmac = instruction.op == RdnaOpcode::VPkFmacF16;
     if (packedFmac) {
@@ -1741,7 +1746,7 @@ void decodeVopcDpp(std::uint32_t programCounter, std::span<const std::uint32_t> 
     SetRdnaRawWords(instruction, code, wordIndex, 2);
     const auto* info = findVectorOpcodeEntry(vopcOpcodes, opcode);
     if (info == nullptr || !info->supportsDpp) {
-        throw std::invalid_argument("VOPC DPP modifier is not supported for opcode");
+        throw std::invalid_argument(RdnaOpcodeRefusal("VOPC DPP modifier is not supported for opcode", opcode));
     }
     instruction.source1 = DecodeRdnaVectorGpr(vsrc1);
     instruction.source0 = DecodeRdnaScalarSource(src0 + 256u, programCounter);
@@ -2394,7 +2399,7 @@ RdnaInstruction DecodeRdnaVopc(std::uint32_t programCounter, std::span<const std
     if (src0 == 249u) {
         instruction.op = lookupVectorOpcode(vopcOpcodes, opcode, "VOPC SDWA modifier is not supported for opcode");
         if (isVopcFloat64CompareOpcode(instruction.op)) {
-            throw std::invalid_argument("VOPC SDWA modifier is not supported for opcode");
+            throw std::invalid_argument(RdnaOpcodeRefusal("VOPC SDWA modifier is not supported for opcode", opcode));
         }
         instruction.destination.kind = isVopcCompareExec(instruction.op) ? RdnaOperandKind::ExecLo : RdnaOperandKind::VccLo;
         decodeVopcSdwa(programCounter, code, wordIndex, vsrc1, instruction);
