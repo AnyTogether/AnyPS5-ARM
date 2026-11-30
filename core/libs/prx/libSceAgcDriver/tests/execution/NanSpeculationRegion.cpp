@@ -1,6 +1,3 @@
-#define SPV_ENABLE_UTILITY_CODE
-#include <spirv/unified1/spirv.hpp>
-#undef SPV_ENABLE_UTILITY_CODE
 #include "prx/libSceAgcDriver/Execution/include/ShaderMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -17,9 +14,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
+#include <spirv/unified1/spirv.hpp>
 
 namespace {
 
@@ -315,42 +314,31 @@ std::size_t PackedNanTests(std::span<const std::uint32_t> words) {
 // f16), which is also how the exact NaN repair tests its sources. Those repair tests choose a value
 // (OpSelect) or are negated (OpLogicalNot); a speculation check is neither, so only the others count.
 std::size_t WordNanTests(std::span<const std::uint32_t> words) {
+    // Every opcode read here has its result type and result id in words 1 and 2.
     std::map<std::uint32_t, std::uint32_t> constants;
-    std::map<std::uint32_t, std::pair<std::uint32_t, std::vector<std::uint32_t>>> definitions;
-    std::multimap<std::uint32_t, std::uint32_t> users;
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> magnitudes;
+    std::vector<std::pair<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>> compares;
+    std::set<std::uint32_t> repairOperands;
     std::size_t tests = 0;
     for (std::size_t offset = 5; offset < words.size();) {
         const auto count = words[offset] >> spv::WordCountShift;
         const auto op = words[offset] & spv::OpCodeMask;
         if (op == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
-        bool hasResult = false;
-        bool hasType = false;
-        spv::HasResultAndType(static_cast<spv::Op>(op), &hasResult, &hasType);
-        if (hasResult && hasType && count >= 3u) {
-            const auto id = words[offset + 2u];
-            std::vector<std::uint32_t> operands(words.begin() + static_cast<std::ptrdiff_t>(offset + 3u), words.begin() + static_cast<std::ptrdiff_t>(offset + count));
-            if (op == spv::OpConstant && operands.size() == 1u) constants[id] = operands[0];
-            for (const auto operand : operands) users.emplace(operand, id);
-            definitions[id] = {op, std::move(operands)};
-        }
+        if (op == spv::OpConstant && count == 4u) constants[words[offset + 2u]] = words[offset + 3u];
+        if (op == spv::OpBitwiseAnd && count == 5u) magnitudes[words[offset + 2u]] = {words[offset + 3u], words[offset + 4u]};
+        if (op == spv::OpUGreaterThan && count == 5u) compares.push_back({words[offset + 2u], {words[offset + 3u], words[offset + 4u]}});
+        if (op == spv::OpSelect && count == 6u) repairOperands.insert(words[offset + 3u]);
+        if (op == spv::OpLogicalNot && count == 4u) repairOperands.insert(words[offset + 3u]);
         offset += count;
     }
     const auto constant = [&](std::uint32_t id, std::uint32_t value) {
         const auto found = constants.find(id);
         return found != constants.end() && found->second == value;
     };
-    for (const auto& [id, definition] : definitions) {
-        const auto& [op, operands] = definition;
-        if (op != spv::OpUGreaterThan || operands.size() != 2u || !constant(operands[1], 0x7f800000u)) continue;
-        const auto magnitude = definitions.find(operands[0]);
-        if (magnitude == definitions.end() || magnitude->second.first != spv::OpBitwiseAnd || magnitude->second.second.size() != 2u || !constant(magnitude->second.second[1], 0x7fffffffu)) continue;
-        bool repair = false;
-        const auto [first, last] = users.equal_range(id);
-        for (auto user = first; user != last; ++user) {
-            const auto opcode = definitions.at(user->second).first;
-            repair = repair || opcode == spv::OpSelect || opcode == spv::OpLogicalNot;
-        }
-        if (!repair) ++tests;
+    for (const auto& [id, operands] : compares) {
+        if (!constant(operands.second, 0x7f800000u) || repairOperands.contains(id)) continue;
+        const auto magnitude = magnitudes.find(operands.first);
+        if (magnitude != magnitudes.end() && constant(magnitude->second.second, 0x7fffffffu)) ++tests;
     }
     return tests;
 }
