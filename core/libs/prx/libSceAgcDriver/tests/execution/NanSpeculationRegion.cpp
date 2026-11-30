@@ -1,3 +1,6 @@
+#define SPV_ENABLE_UTILITY_CODE
+#include <spirv/unified1/spirv.hpp>
+#undef SPV_ENABLE_UTILITY_CODE
 #include "prx/libSceAgcDriver/Execution/include/ShaderMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -13,10 +16,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
-#include <spirv/unified1/spirv.hpp>
 
 namespace {
 
@@ -307,22 +310,47 @@ std::size_t PackedNanTests(std::span<const std::uint32_t> words) {
     return tests;
 }
 
-// An f32 NaN test: x != x, or the fork's (bits & 0x7fffffff) > 0x7f800000 (EmitFPIsNan32 tests the bits,
-// since Metal evaluated x != x as false for a NaN converted from f16).
+// An f32 NaN test the speculation keeps: x != x, or the fork's form of it. The fork's EmitFPIsNan32 tests
+// the bits, (bits & 0x7fffffff) > 0x7f800000 (Metal evaluated x != x as false for a NaN converted from
+// f16), which is also how the exact NaN repair tests its sources. Those repair tests choose a value
+// (OpSelect) or are negated (OpLogicalNot); a speculation check is neither, so only the others count.
 std::size_t WordNanTests(std::span<const std::uint32_t> words) {
-    std::uint32_t infinity = 0;
-    for (std::size_t offset = 5; offset < words.size();) {
-        const auto count = words[offset] >> spv::WordCountShift;
-        if ((words[offset] & spv::OpCodeMask) == spv::OpConstant && count == 4u && words[offset + 3u] == 0x7f800000u) infinity = words[offset + 2u];
-        offset += count;
-    }
+    std::map<std::uint32_t, std::uint32_t> constants;
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::vector<std::uint32_t>>> definitions;
+    std::multimap<std::uint32_t, std::uint32_t> users;
     std::size_t tests = 0;
     for (std::size_t offset = 5; offset < words.size();) {
         const auto count = words[offset] >> spv::WordCountShift;
         const auto op = words[offset] & spv::OpCodeMask;
         if (op == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
-        if (op == spv::OpUGreaterThan && count == 5u && infinity != 0u && words[offset + 4u] == infinity) ++tests;
+        bool hasResult = false;
+        bool hasType = false;
+        spv::HasResultAndType(static_cast<spv::Op>(op), &hasResult, &hasType);
+        if (hasResult && hasType && count >= 3u) {
+            const auto id = words[offset + 2u];
+            std::vector<std::uint32_t> operands(words.begin() + static_cast<std::ptrdiff_t>(offset + 3u), words.begin() + static_cast<std::ptrdiff_t>(offset + count));
+            if (op == spv::OpConstant && operands.size() == 1u) constants[id] = operands[0];
+            for (const auto operand : operands) users.emplace(operand, id);
+            definitions[id] = {op, std::move(operands)};
+        }
         offset += count;
+    }
+    const auto constant = [&](std::uint32_t id, std::uint32_t value) {
+        const auto found = constants.find(id);
+        return found != constants.end() && found->second == value;
+    };
+    for (const auto& [id, definition] : definitions) {
+        const auto& [op, operands] = definition;
+        if (op != spv::OpUGreaterThan || operands.size() != 2u || !constant(operands[1], 0x7f800000u)) continue;
+        const auto magnitude = definitions.find(operands[0]);
+        if (magnitude == definitions.end() || magnitude->second.first != spv::OpBitwiseAnd || magnitude->second.second.size() != 2u || !constant(magnitude->second.second[1], 0x7fffffffu)) continue;
+        bool repair = false;
+        const auto [first, last] = users.equal_range(id);
+        for (auto user = first; user != last; ++user) {
+            const auto opcode = definitions.at(user->second).first;
+            repair = repair || opcode == spv::OpSelect || opcode == spv::OpLogicalNot;
+        }
+        if (!repair) ++tests;
     }
     return tests;
 }
