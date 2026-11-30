@@ -992,8 +992,10 @@ void testMemory() {
     check(acbAcquire[1] == 0u, "ACB acquire mem engine bit was not cleared to 0");
 }
 
+// Operation 1 writes the console's own context push packets unversioned (upstream 7401ec5e8c, checked in
+// ContextStateSize.cpp); the others are the 0100 revision's.
 void testContextStateUnversioned() {
-    for (std::uint32_t operation = 0; operation <= 3; ++operation) {
+    for (const std::uint32_t operation : {0u, 2u, 3u}) {
         Storage versioned;
         Storage unversioned;
         sceAgcDcbContextStateOp_0100(&versioned.buffer, operation);
