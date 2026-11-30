@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
+#include <vector>
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 
@@ -11,6 +14,9 @@ namespace {
 constexpr std::int32_t ERROR_INVALID_PARAM = static_cast<std::int32_t>(0x81960002);
 constexpr std::int32_t ERROR_NOT_SUPPORTED = static_cast<std::int32_t>(0x81960007);
 constexpr std::int32_t REQUEST_ID_INVALID = -1;
+
+std::mutex uploadCallbacksMutex;
+std::vector<void*> uploadCallbacks;
 
 }
 
@@ -39,6 +45,34 @@ int APS5_VABI sceShareFeaturePermit(uint32_t feature_flags) {
 
 int APS5_VABI sceShareFeatureProhibit(uint32_t feature_flags) {
     (void)feature_flags;
+    return 0;
+}
+
+// The Ex forms take the plain forms' flags and answer as they do, as libSceShare does (upstream 49c411a784).
+int APS5_VABI sceShareFeatureExPermit(uint32_t feature_flags) {
+    return sceShareFeaturePermit(feature_flags);
+}
+
+int APS5_VABI sceShareFeatureExProhibit(uint32_t feature_flags) {
+    return sceShareFeatureProhibit(feature_flags);
+}
+
+// Uploads never happen; the callbacks are only kept so a second registration or an unknown one is refused.
+int APS5_VABI sceShareRegisterUploadCallback(void* callback, void* user_data) {
+    (void)user_data;
+    if (callback == nullptr) return ERROR_INVALID_PARAM;
+    std::lock_guard lock(uploadCallbacksMutex);
+    if (std::find(uploadCallbacks.begin(), uploadCallbacks.end(), callback) != uploadCallbacks.end()) return ERROR_INVALID_PARAM;
+    uploadCallbacks.push_back(callback);
+    return 0;
+}
+
+int APS5_VABI sceShareUnregisterUploadCallback(void* callback) {
+    if (callback == nullptr) return ERROR_INVALID_PARAM;
+    std::lock_guard lock(uploadCallbacksMutex);
+    const auto found = std::find(uploadCallbacks.begin(), uploadCallbacks.end(), callback);
+    if (found == uploadCallbacks.end()) return ERROR_INVALID_PARAM;
+    uploadCallbacks.erase(found);
     return 0;
 }
 

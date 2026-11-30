@@ -168,30 +168,6 @@ std::vector<std::uint8_t> _rdtscpReplacement(const DecodedInstruction& instr) {
     return bytes;
 }
 
-// CLFLUSHOPT becomes CLFLUSH on the same operand (#127). The 66 prefixes that select it go, and so does
-// a REX prefix that does not immediately precede 0F (the CPU ignores one there; without the 66 it could
-// become the instruction's REX). NOPs in front keep the length and the end of the instruction, so a
-// RIP-relative displacement still reaches the same byte.
-std::vector<std::uint8_t> _clflushReplacement(const DecodedInstruction& instr) {
-    using namespace X64OpcodeConstants;
-    const auto opcode = instr.OpcodeOffset();
-    std::vector<std::uint8_t> clflush;
-    for (std::size_t i = 0; i < opcode; ++i) {
-        const auto byte = instr.Data[i];
-        if (byte == PrefixOperandSize || (byte >= RexMin && byte <= RexMax && i + 1 != opcode))
-            continue;
-        clflush.push_back(byte);
-    }
-    clflush.insert(clflush.end(), instr.Data + opcode, instr.Data + instr.Length);
-    std::vector<std::uint8_t> bytes;
-    while (bytes.size() + clflush.size() < instr.Length) {
-        const auto& nop = kNops[std::min<std::size_t>(instr.Length - clflush.size() - bytes.size(), std::size(kNops)) - 1];
-        bytes.insert(bytes.end(), nop.Bytes, nop.Bytes + nop.Size);
-    }
-    bytes.insert(bytes.end(), clflush.begin(), clflush.end());
-    return bytes;
-}
-
 bool _validWait(const DecodedInstruction& instr) {
     const auto opcode = instr.Data + instr.OpcodeOffset();
     return instr.Length <= kMaxInstructionLength && std::find(instr.Data, opcode, X64OpcodeConstants::PrefixLock) == opcode;
@@ -269,17 +245,17 @@ Amd64OnlyMatch Amd64OnlyInstructionMatcher::_matchSse4a(const DecodedInstruction
 
 Amd64OnlyMatch Amd64OnlyInstructionMatcher::_matchSha256(const DecodedInstruction& instr, std::span<const std::uint8_t> trailing) const {
     const auto operands = DecodeSha256(instr.Data, instr.Length);
-    return _trampoline(_sha256Entry(operands).Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _sha256Lowering.EmitOutOfLine(body, operands); }));
+    return _trampoline(_sha256Entry(operands).Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _sha256Lowering.EmitOutOfLine(body, operands); }), false, true);
 }
 
 Amd64OnlyMatch Amd64OnlyInstructionMatcher::_matchSha1(const DecodedInstruction& instr, std::span<const std::uint8_t> trailing) const {
     const auto operands = DecodeSha1(instr.Data, instr.Length);
-    return _trampoline(_sha1Entry(operands).Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _sha1Lowering.EmitOutOfLine(body, operands); }));
+    return _trampoline(_sha1Entry(operands).Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _sha1Lowering.EmitOutOfLine(body, operands); }), false, true);
 }
 
 Amd64OnlyMatch Amd64OnlyInstructionMatcher::_matchClzero(const DecodedInstruction& instr, std::span<const std::uint8_t> trailing) const {
     const auto operands = DecodeClzero(instr.Data, instr.Length);
-    return _trampoline(kClzero.Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _clzeroLowering.EmitOutOfLine(body, operands); }));
+    return _trampoline(kClzero.Name, instr.Length, _outOfLine(instr.Length, trailing, [&](StubBodyBuilder& body) { _clzeroLowering.EmitOutOfLine(body, operands); }), false, true);
 }
 
 Amd64OnlyMatch Amd64OnlyInstructionMatcher::_matchRdpru(const DecodedInstruction& instr, std::span<const std::uint8_t> trailing) const {
@@ -317,10 +293,6 @@ std::optional<Amd64OnlyMatch> Amd64OnlyInstructionMatcher::_matchRosetta(const D
         replacement[instr.OpcodeOffset() + 2] &= static_cast<std::uint8_t>(~(1u << X64OpcodeConstants::ModRmRegShift));
         return Amd64OnlyMatch{kRdseed.Name, instr.Length, Amd64OnlyLowering::InPlace, std::move(replacement), {}, 0};
     }
-    // CLWB only writes a cache line back; values do not change.
-    if (instr.IsClwb())
-        return _inPlace(kClwb, instr.Length, {});
-    // Optional: code that checks CPUID never reaches it under Rosetta, which reports no RDPID.
     if (_target == Amd64OnlyTarget::Rosetta && instr.IsXsaveopt()) {
         std::vector<std::uint8_t> replacement(instr.Data, instr.Data + instr.Length);
         replacement[instr.OpcodeOffset() + 2] &= static_cast<std::uint8_t>(~(2u << X64OpcodeConstants::ModRmRegShift));
@@ -446,7 +418,7 @@ const char* Amd64OnlyInstructionMatcher::_emitOutOfLine(StubBodyBuilder& body, c
 
 const char* Amd64OnlyInstructionMatcher::_emitInPlace(StubBodyBuilder& body, const DecodedInstruction& instr) const {
     if (const auto inPlace = Match(instr.Data, instr.Length); inPlace && inPlace->Lowering == Amd64OnlyLowering::InPlace) {
-        for (const auto* entry : {&kMovntss, &kMovntsd, &kMonitorx, &kMwaitx, &kRdseed, &kClwb, &kClflushopt}) {
+        for (const auto* entry : {&kMovntss, &kMovntsd, &kMonitorx, &kMwaitx, &kRdseed, &kClwb, &kClflush, &kClflushopt}) {
             if (inPlace->InstructionName != entry->Name)
                 continue;
             const X64InstructionDecoder decoder;
@@ -514,6 +486,14 @@ std::optional<Amd64OnlyMatch> Amd64OnlyInstructionMatcher::Match(
 ) const {
     const DecodedInstruction instr{data, length};
 
+    const Entry* flush = instr.IsClflush() ? &kClflush : instr.IsClflushopt() ? &kClflushopt : instr.IsClwb() ? &kClwb : nullptr;
+    if (flush != nullptr) {
+        const auto opcode = instr.Data + instr.OpcodeOffset();
+        if (std::find(instr.Data, opcode, X64OpcodeConstants::PrefixLock) != opcode)
+            throw CodegenException(std::string(flush->Name) + " with a LOCK prefix");
+        return _inPlace(*flush, length, {});
+    }
+
     if (instr.IsMovntss())
         return _matchMovnts(instr, kMovntss);
 
@@ -553,9 +533,6 @@ std::optional<Amd64OnlyMatch> Amd64OnlyInstructionMatcher::Match(
 
     if (instr.IsMcommit())
         return _matchMcommit(instr);
-
-    if (instr.IsClflushopt())
-        return _inPlace(kClflushopt, length, _clflushReplacement(instr));
 
     if (auto twin = _target == Amd64OnlyTarget::Avx ? DecodeAvx2Twin(data, length) : std::nullopt)
         return Amd64OnlyMatch{twin->Name, length, Amd64OnlyLowering::InPlace, std::move(twin->Replacement), {}, 0};
