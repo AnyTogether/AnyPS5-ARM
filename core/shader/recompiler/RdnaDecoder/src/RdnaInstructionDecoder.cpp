@@ -352,7 +352,7 @@ void ReadRdnaLiteralOperands(std::span<const std::uint32_t> code, std::uint32_t 
 
 std::string RdnaOpcodeRefusal(std::string_view reason, std::uint32_t opcode) {
     char suffix[32];
-    std::snprintf(suffix, sizeof(suffix), " (opcode 0x%x)", opcode);
+    std::snprintf(suffix, sizeof(suffix), ": opcode 0x%x", opcode);
     return std::string(reason) + suffix;
 }
 
