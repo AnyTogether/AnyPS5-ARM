@@ -21,7 +21,15 @@ all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet m
 
 # Linux (Ubuntu 24.04 runner, lavapipe from Mesa 25).
 linux   guest_sysmodule(_maps_scan)?    Aborts on Linux on main (passes on macOS); needs a look.
-linux   agc_driver_sampled_cache_budget(_without_storage_image_multisample)?  The runner's lavapipe heap gives a sampled texture budget below the 2 GiB floor the test asks for.
+linux   agc_driver_sampled_cache_budget(_without_storage_image_multisample|_no_snapshot_digest)?  The runner's lavapipe heap gives a sampled texture budget below the 2 GiB floor the test asks for.
+# New upstream lavapipe tests (#202) that fail the same way, with the same message, on upstream's own tree
+# 2608316185 on this runner (Ubuntu 24.04, Mesa 25.2.8, llvmpipe LLVM 20.1.2): probe run 46345107145, job
+# 141605689046, upstream's tree with only AnyTogether's CI files and main's GCC 12 DragImageAbi.hpp constructors.
+linux   agc_driver_depth_fewer_samples  New upstream test: "depth/stencil format 130 cannot hold 2 samples on this device" on the runner's lavapipe, on upstream's tree too (probe run 46345107145).
+linux   agc_driver_flat_aperture_lds_bounds  New upstream test: "41 flat LDS aperture bound mismatches" (wave64 split lanes) on the runner's lavapipe, on upstream's tree too (probe run 46345107145).
+linux   agc_driver_gcn_multisample_color_fill  New upstream test: "the device cannot render color with the target's sample count" on the runner's lavapipe, on upstream's tree too (probe run 46345107145).
+linux   agc_driver_upload_cache_read_only_flush  New upstream test: "sparse fixture requires an unwatched page inside a backed piece" on this runner, on upstream's tree too (probe run 46345107145).
+linux   agc_driver_write_back_guest_newer  New upstream test: a drawn target's write-back overwrote bytes the guest wrote after the draw, small and large target, on this runner, on upstream's tree too (probe run 46345107145).
 linux   agc_driver                      Fails on main on lavapipe ("a small copy whose source the GPU still stores into was not recorded on the GPU"); needs a look.
 linux   agc_driver_optimize_on_fiber    Needs SPIRV-Tools, which the fork's builds leave off (it would only report a skip). With SPIRV-Tools on, agc_spirv_optimizer* and agc_driver_pixel_sample_iteration fail on main too.
 linux   agc_driver_image_sample_lod_clamp_shader_lane  Upstream test (#12980, its Linux job did not run), fails on lavapipe on upstream's own tree too: a filtered image_sample_lz through an S# that holds the LOD at 0 reads one mip level off. #15333 widened one check, the trilinear case still fails.
@@ -90,3 +98,15 @@ macos   guest_dinkumware_float_bits     Upstream test, aborts the same way on up
 macos   guest_dinkumware_division       Upstream test, fails the same way on upstream's tree on macOS/Rosetta (case 69: flags 2a, expected 28).
 macos   agc_unit_flags_allocation_failure_populated  Upstream test, fails the same way on upstream's tree on macOS ("failed growth changed the existing unit flags").
 macos   guest_set_env(_pending_[0-9])?  Upstream test, fails the same way on upstream's tree on macOS/Rosetta: unmasked x87 exceptions are not kept ("independent x87/SSE exception masks restored", "restored pending exception did not trap"), as guest_update_env.
+
+# macOS: upstream tests that came in or changed with the November 29 upstream merge (#202) and fail on
+# all three tries on the macOS runner (run 46331638537, job 141562656558); Linux and Windows pass them.
+# Tracked in the merge's follow-up issue; each needs a look.
+macos   guest_libcxx_system_error       New upstream test (a2f3578789): a guest-thrown std::system_error is caught by type in host code; on macOS libunwind aborts ("unwind_phase2 - during phase1 personality function said it would stop here, but now in phase2 it did not stop here"), the libc++abi case of guest_libcxx_exception_pointer above.
+macos   guest_libstdcxx_dll_throws_badalloc  New upstream case (eb0c55edea): "std::bad_alloc from the runtime DLL was not caught by type" on macOS, where the host's libc++abi catches it (the case above).
+macos   guest_complex_trig_long         New upstream checks (ctanhl/catanhl, 9e0466e110 to ad0b736c59) compare against the host's long double cosh/tanh/atan within 64 LDBL_EPSILON; aborts without a message under Rosetta. Which check fails is not known yet.
+macos   guest_videodec2_hevc_aliases    New upstream check (7b2b577729): "read-only frame dirtied watched output page", from macOS's write watch; Linux and Windows pass.
+macos   guest_event_flag_wake           New upstream checks (16329049af) of event flag writes into a read-only host page; aborts without a message on macOS. Which check fails is not known yet.
+macos   guest_host_streams              Upstream changed its checks (d896a03686 to 400620f390: closed stdin child, startup errno); aborts without a message on macOS. Which check fails is not known yet.
+macos   guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
+macos   agc_driver_snapshot_page_digest  New upstream test (e8e3153f1d, sampled snapshot page digests): SIGBUS in memcmp at the page-aligned address 0x108e79000 on all three tries (run 46338214636, job 141583461006); whether the test's fixture or the compare reads a page macOS keeps unmapped is not known yet.

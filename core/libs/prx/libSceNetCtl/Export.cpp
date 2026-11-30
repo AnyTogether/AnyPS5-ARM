@@ -36,6 +36,7 @@
 #include "SceTypes.hpp"
 #include "prx/libSceNetCtl/include/Online.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/HostEntropy.hpp"
 #include <fstream>
 #include <memory>
@@ -1197,8 +1198,16 @@ int APS5_VABI sceNetCtlGetState(int* state) {
     call.Args([&](Online::Fields& in) { in.Ptr("state", state); });
     if (!g_initialized.load()) return call.Return(SCE_NET_CTL_ERROR_NOT_INITIALIZED);
     if (!state) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    const int savedErrno = errno;
+    const GuestArena::HostWrite write(state, sizeof(*state));
+    if (!write.Open() || !GuestWritable_nid_no_patch(state, sizeof(*state))) {
+        errno = savedErrno;
+        return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    }
     const int val = HostHasAddress(AF_UNSPEC) ? NET_CTL_STATE_IPOBTAINED : NET_CTL_STATE_DISCONNECTED;
-    if (!GuestCopyOut_nid_no_patch(state, &val, sizeof(val))) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    const bool copied = GuestCopyOut_nid_no_patch(state, &val, sizeof(val));
+    errno = savedErrno;
+    if (!copied) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
     return call.Return(0);
 }
 
@@ -1207,8 +1216,16 @@ int APS5_VABI sceNetCtlGetStateV6(int* state) {
     call.Args([&](Online::Fields& in) { in.Ptr("state", state); });
     if (!g_initialized.load()) return call.Return(SCE_NET_CTL_ERROR_NOT_INITIALIZED);
     if (!state) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    const int savedErrno = errno;
+    const GuestArena::HostWrite write(state, sizeof(*state));
+    if (!write.Open() || !GuestWritable_nid_no_patch(state, sizeof(*state))) {
+        errno = savedErrno;
+        return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    }
     const int val = HostHasAddress(AF_INET6) ? NET_CTL_STATE_IPOBTAINED : NET_CTL_STATE_DISCONNECTED;
-    if (!GuestCopyOut_nid_no_patch(state, &val, sizeof(val))) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
+    const bool copied = GuestCopyOut_nid_no_patch(state, &val, sizeof(val));
+    errno = savedErrno;
+    if (!copied) return call.Return(SCE_NET_CTL_ERROR_INVALID_ADDR);
     return call.Return(0);
 }
 

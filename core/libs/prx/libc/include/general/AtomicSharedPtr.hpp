@@ -3,43 +3,67 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <utility>
 
-// std::atomic<std::shared_ptr<T>> is C++20, but libc++ does not ship it yet. There the shared_ptr
-// atomic free functions (deprecated in C++20, still provided) give the same load/store/exchange/compare-exchange.
-#if defined(__cpp_lib_atomic_shared_ptr)
 template <class T>
-using AtomicSharedPtr = std::atomic<std::shared_ptr<T>>;
-#else
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-template <class T>
-class AtomicSharedPtr {
+class AtomicSharedPtrFallback {
 public:
-    AtomicSharedPtr() noexcept = default;
-    AtomicSharedPtr(std::shared_ptr<T> desired) noexcept : value(std::move(desired)) {}
-    AtomicSharedPtr(const AtomicSharedPtr&) = delete;
-    AtomicSharedPtr& operator=(const AtomicSharedPtr&) = delete;
+    AtomicSharedPtrFallback() noexcept = default;
+    AtomicSharedPtrFallback(std::shared_ptr<T> desired) noexcept : value(std::move(desired)) {}
+    AtomicSharedPtrFallback(const AtomicSharedPtrFallback&) = delete;
+    AtomicSharedPtrFallback& operator=(const AtomicSharedPtrFallback&) = delete;
 
-    std::shared_ptr<T> load(std::memory_order order = std::memory_order_seq_cst) const noexcept {
-        return std::atomic_load_explicit(&value, order);
+    std::shared_ptr<T> load(std::memory_order = std::memory_order_seq_cst) const noexcept {
+        std::lock_guard lock(mutex);
+        return value;
     }
     void store(std::shared_ptr<T> desired, std::memory_order order = std::memory_order_seq_cst) noexcept {
-        std::atomic_store_explicit(&value, std::move(desired), order);
+        exchange(std::move(desired), order);
     }
-    std::shared_ptr<T> exchange(std::shared_ptr<T> desired, std::memory_order order = std::memory_order_seq_cst) noexcept {
-        return std::atomic_exchange_explicit(&value, std::move(desired), order);
+    std::shared_ptr<T> exchange(std::shared_ptr<T> desired, std::memory_order = std::memory_order_seq_cst) noexcept {
+        std::lock_guard lock(mutex);
+        return std::exchange(value, std::move(desired));
     }
-    bool compare_exchange_strong(std::shared_ptr<T>& expected, std::shared_ptr<T> desired, std::memory_order order = std::memory_order_seq_cst) noexcept {
-        return std::atomic_compare_exchange_strong_explicit(&value, &expected, std::move(desired), order, order == std::memory_order_acq_rel ? std::memory_order_acquire : order == std::memory_order_release ? std::memory_order_relaxed : order);
+    bool compare_exchange_strong(std::shared_ptr<T>& expected, std::shared_ptr<T> desired, std::memory_order = std::memory_order_seq_cst) noexcept {
+        std::shared_ptr<T> replaced;
+        bool matched = false;
+        {
+            std::lock_guard lock(mutex);
+            if (value.get() == expected.get() && !value.owner_before(expected) && !expected.owner_before(value)) {
+                replaced = std::move(value);
+                value = std::move(desired);
+                matched = true;
+            } else {
+                replaced = std::move(expected);
+                expected = value;
+            }
+        }
+        return matched;
+    }
+    bool compare_exchange_strong(std::shared_ptr<T>& expected, std::shared_ptr<T> desired, std::memory_order success, std::memory_order) noexcept {
+        return compare_exchange_strong(expected, std::move(desired), success);
+    }
+    bool compare_exchange_weak(std::shared_ptr<T>& expected, std::shared_ptr<T> desired, std::memory_order order = std::memory_order_seq_cst) noexcept {
+        return compare_exchange_strong(expected, std::move(desired), order);
+    }
+    bool compare_exchange_weak(std::shared_ptr<T>& expected, std::shared_ptr<T> desired, std::memory_order success, std::memory_order failure) noexcept {
+        return compare_exchange_strong(expected, std::move(desired), success, failure);
     }
     operator std::shared_ptr<T>() const noexcept { return load(); }
     void operator=(std::shared_ptr<T> desired) noexcept { store(std::move(desired)); }
 
 private:
+    mutable std::mutex mutex;
     std::shared_ptr<T> value;
 };
-#pragma clang diagnostic pop
+
+#if defined(__cpp_lib_atomic_shared_ptr)
+template <class T>
+using AtomicSharedPtr = std::atomic<std::shared_ptr<T>>;
+#else
+template <class T>
+using AtomicSharedPtr = AtomicSharedPtrFallback<T>;
 #endif
 
 #endif
