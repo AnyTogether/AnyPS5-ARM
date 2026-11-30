@@ -8,9 +8,10 @@
 
 namespace Codegen {
 
-// The x86 host the code is converted for. Both turn CLFLUSHOPT into CLFLUSH: Intel CPUs before Skylake
-// lack it (#127). Rosetta (macOS on Apple silicon) runs AVX2, FMA, BMI1/2 and F16C but, unlike recent
-// Intel hosts, not RDSEED, RDPID or CLWB, which are lowered as well.
+// The x86 host the code is converted for. Every target replaces CLFLUSH, CLFLUSHOPT and CLWB with NOPs
+// of the same length, which also covers Intel CPUs before Skylake that lack CLFLUSHOPT (#127). Rosetta
+// (macOS on Apple silicon) runs AVX2, FMA, BMI1/2 and F16C but, unlike recent Intel hosts, not RDSEED or
+// RDPID, which are lowered as well.
 enum class Amd64OnlyTarget : std::uint8_t {
     Intel,
     Rosetta,

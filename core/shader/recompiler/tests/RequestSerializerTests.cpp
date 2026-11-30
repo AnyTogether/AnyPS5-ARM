@@ -148,7 +148,7 @@ void AppendVertexTail(std::vector<std::uint8_t>& bytes) {
     bytes.insert(bytes.end(), {0u, 0u, 0u, 0x80u, 0x3fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
 }
 
-// Version 64 is upstream's version 63 followed by the fork's fields: the subgroup stage mask
+// Version 65 is upstream's version 64 followed by the fork's fields: the subgroup stage mask
 // (default all stages) and the mesh-as-compute flag.
 constexpr std::uint8_t kForkTail[] = {0xffu, 0xffu, 0xffu, 0xffu, 0u};
 
@@ -156,11 +156,11 @@ void AppendForkTail(std::vector<std::uint8_t>& bytes) {
     bytes.insert(bytes.end(), std::begin(kForkTail), std::end(kForkTail));
 }
 
-// A default version 64 request as the upstream version 63 request it extends.
+// A default version 65 request as the upstream version 64 request it extends.
 std::vector<std::uint8_t> StripForkTail(std::vector<std::uint8_t> bytes) {
-    Require(bytes.size() > 8u + sizeof(kForkTail) && bytes[4] == 64u && std::equal(std::begin(kForkTail), std::end(kForkTail), bytes.end() - static_cast<std::ptrdiff_t>(sizeof(kForkTail))));
+    Require(bytes.size() > 8u + sizeof(kForkTail) && bytes[4] == 65u && std::equal(std::begin(kForkTail), std::end(kForkTail), bytes.end() - static_cast<std::ptrdiff_t>(sizeof(kForkTail))));
     bytes.resize(bytes.size() - sizeof(kForkTail));
-    bytes[4] = 63u;
+    bytes[4] = 64u;
     return bytes;
 }
 
@@ -217,8 +217,20 @@ void VerifyTessellationInstancePatches() {
 
 }
 
+std::vector<std::uint8_t> Version63Bytes(std::vector<std::uint8_t> bytes) {
+    Require(bytes.size() > 16u && bytes[4] == 64u);
+    const auto replay = ShaderRecompiler::RequestSerializer{}.Deserialize(EncodeBase64(bytes));
+    Require(replay.request.context.splitState.empty());
+    const std::size_t barycentrics = replay.request.graphics.has_value() && replay.request.graphics->emulateBarycentrics ? 1u : 0u;
+    const auto at = bytes.end() - static_cast<std::ptrdiff_t>(8u + barycentrics);
+    Require(std::all_of(at, at + 8, [](std::uint8_t value) { return value == 0u; }));
+    bytes.erase(at, at + 8);
+    bytes[4] = 63u;
+    return bytes;
+}
+
 std::string SerializeVersion56(const ShaderRecompiler::RecompileRequest& request) {
-    auto bytes = StripForkTail(DecodeBase64(ShaderRecompiler::RequestSerializer{}.Serialize(request)));
+    auto bytes = Version63Bytes(StripForkTail(DecodeBase64(ShaderRecompiler::RequestSerializer{}.Serialize(request))));
     Require(bytes.size() > 14u && bytes[4] == 63u);
     bytes.resize(bytes.size() - 6u);
     bytes[4] = 56u;
@@ -242,7 +254,7 @@ void VerifyTargetOptions() {
                     Require(replay.request.target.maxImageArrayLayers == layers);
                     Require(replay.request.target.float16WidenNans == widen && replay.request.target.float16NarrowNans == narrow);
                     Require(serializer.Serialize(replay.request) == encoded);
-                    auto bytes = StripForkTail(DecodeBase64(encoded));
+                    auto bytes = Version63Bytes(StripForkTail(DecodeBase64(encoded)));
                     Require(bytes[4] == 63u && bytes.back() == 0u);
                     for (std::size_t missing = 1u; missing <= 6u; ++missing) {
                         auto truncated = bytes;
@@ -289,7 +301,7 @@ void VerifyTargetOptions() {
     ShaderRecompiler::RecompileRequest emulated{};
     emulated.graphics = ShaderRecompiler::GraphicsCompileContext{};
     emulated.graphics->emulateBarycentrics = true;
-    // In version 64 the fork's fields follow the flag, and the request round-trips.
+    // In version 65 the fork's fields follow the flag, and the request round-trips.
     const auto emulatedReplay = serializer.Deserialize(serializer.Serialize(emulated));
     Require(emulatedReplay.request.graphics->emulateBarycentrics && emulatedReplay.request.target.subgroupStages == 0xffffffffu && !emulatedReplay.request.target.meshAsCompute);
     auto trailing = StripForkTail(DecodeBase64(serializer.Serialize(emulated)));
@@ -302,18 +314,18 @@ void VerifyTargetOptions() {
         rejected = std::string_view(error.what()) == "RequestSerializer: unexpected trailing data";
     }
     Require(rejected);
-    // The fork's fields (version 64) round-trip, and a version 63 request reads their defaults.
+    // The fork's fields (version 65) round-trip, and a version 64 request reads their defaults.
     ShaderRecompiler::RecompileRequest fork{};
     fork.target.subgroupStages = 0x12u;
     fork.target.meshAsCompute = true;
     auto forkBytes = DecodeBase64(serializer.Serialize(fork));
-    Require(forkBytes[4] == 64u && forkBytes.size() > 5u);
+    Require(forkBytes[4] == 65u && forkBytes.size() > 5u);
     const std::vector<std::uint8_t> forkTail(forkBytes.end() - 5, forkBytes.end());
     Require(forkTail == std::vector<std::uint8_t>{0x12u, 0u, 0u, 0u, 1u});
     const auto forkReplay = serializer.Deserialize(EncodeBase64(forkBytes));
     Require(forkReplay.request.target.subgroupStages == 0x12u && forkReplay.request.target.meshAsCompute);
     forkBytes.resize(forkBytes.size() - 5u);
-    forkBytes[4] = 63u;
+    forkBytes[4] = 64u;
     const auto forkReplay63 = serializer.Deserialize(EncodeBase64(forkBytes));
     Require(forkReplay63.request.target.subgroupStages == 0xffffffffu && !forkReplay63.request.target.meshAsCompute);
 }
@@ -818,7 +830,7 @@ int VerifyVersion56Compatibility() {
         version40[4] = 40u;
         const auto replay40 = serializer.Deserialize(EncodeBase64(version40));
         Require(!replay40.request.target.float32DenormPreserve && replay40.request.target.float32FlushToZero == !preserve);
-        for (const std::uint8_t unwritten : {58u, 59u, 60u, 61u, 65u}) {
+        for (const std::uint8_t unwritten : {58u, 59u, 60u, 61u, 66u}) {
             auto future = bytes;
             future[4] = unwritten;
             bool futureRejected = false;
@@ -933,7 +945,7 @@ int VerifyVersion56Compatibility() {
         const auto replay35 = serializer.Deserialize(EncodeBase64(version35));
         Require(replay35.request.target.spannedWaves == spanned && !replay35.request.target.float32FlushToZero);
         request.target.spannedAnySubgroup = spanned;
-        auto version62 = StripForkTail(DecodeBase64(serializer.Serialize(request)));
+        auto version62 = Version63Bytes(StripForkTail(DecodeBase64(serializer.Serialize(request))));
         Require(version62[4] == 63u && version62.back() == (spanned ? 1u : 0u));
         version62[4] = 62u;
         Require(serializer.Deserialize(EncodeBase64(version62)).request.target.spannedAnySubgroup == spanned);
@@ -1230,12 +1242,13 @@ void VerifySingleSampleVersion63() {
     for (const auto mode : {ShaderRecompiler::SingleSampleDither::E701, ShaderRecompiler::SingleSampleDither::Rounded18701}) {
         request.context.pixel->ditheredAlphaSamples = 1u;
         request.context.pixel->singleSampleDither = mode;
-        const auto bytes = StripForkTail(DecodeBase64(serializer.Serialize(request)));
+        const auto current = StripForkTail(DecodeBase64(serializer.Serialize(request)));
+        const auto bytes = Version63Bytes(current);
         Require(bytes[4] == 63u);
         const auto replay = serializer.Deserialize(EncodeBase64(bytes));
         Require(replay.request.context.pixel->singleSampleDither == mode && replay.request.context.pixel->ditheredAlphaSamples == 1u);
         Require(replay.request.target.maxImageArrayLayers == 4097u && replay.request.target.fixedPushSlots && replay.request.target.spannedAnySubgroup);
-        Require(StripForkTail(DecodeBase64(serializer.Serialize(replay.request))) == bytes);
+        Require(StripForkTail(DecodeBase64(serializer.Serialize(replay.request))) == current);
         for (const auto version : {53u, 54u, 55u, 56u, 57u, 62u}) {
             auto previous = bytes;
             previous[4] = version;
@@ -1263,7 +1276,7 @@ void VerifySingleSampleVersion63() {
         for (const auto samples : {2u, 8u}) {
             request.context.pixel->ditheredAlphaSamples = samples;
             request.context.pixel->singleSampleDither = ShaderRecompiler::SingleSampleDither::None;
-            auto legacy = StripForkTail(DecodeBase64(serializer.Serialize(request)));
+            auto legacy = Version63Bytes(StripForkTail(DecodeBase64(serializer.Serialize(request))));
             legacy[4] = version;
             if (version < 57u) legacy.resize(legacy.size() - 6u);
             else if (version < 62u) legacy.pop_back();
@@ -1272,7 +1285,7 @@ void VerifySingleSampleVersion63() {
             Require(replay.request.target.maxImageArrayLayers == (version >= 57u ? 4097u : 0u) && replay.request.target.fixedPushSlots == (version >= 57u) && replay.request.target.spannedAnySubgroup == (version >= 62u));
         }
     }
-    for (const auto [version, dither] : {std::pair{63u, 5u}, std::pair{65u, 3u}}) {
+    for (const auto [version, dither] : {std::pair{63u, 5u}, std::pair{66u, 3u}}) {
         auto invalid = first;
         invalid[4] = version;
         invalid[ditherByte] = dither;
@@ -1286,7 +1299,35 @@ void VerifySingleSampleVersion63() {
     }
 }
 
+void VerifySplitState() {
+    const ShaderRecompiler::RequestSerializer serializer;
+    const std::vector<std::uint32_t> state{3u, 7u, 11u};
+    ShaderRecompiler::RecompileRequest request{};
+    request.context.splitState = state;
+    const auto encoded = serializer.Serialize(request);
+    auto bytes = StripForkTail(DecodeBase64(encoded));
+    Require(bytes[4] == 64u);
+    const auto replay = serializer.Deserialize(encoded);
+    Require(std::ranges::equal(replay.request.context.splitState, state));
+    Require(serializer.Serialize(replay.request) == encoded);
+    for (std::size_t missing = 1u; missing <= 4u * state.size(); ++missing) {
+        auto truncated = bytes;
+        truncated.resize(truncated.size() - missing);
+        bool rejected = false;
+        try {
+            static_cast<void>(serializer.Deserialize(EncodeBase64(truncated)));
+        } catch (const std::runtime_error& error) {
+            rejected = std::string_view(error.what()) == "RequestSerializer: truncated data";
+        }
+        Require(rejected);
+    }
+    bytes.resize(bytes.size() - 8u - 4u * state.size());
+    bytes[4] = 63u;
+    Require(serializer.Deserialize(EncodeBase64(bytes)).request.context.splitState.empty());
+}
+
 int main() {
+    VerifySplitState();
     VerifySingleSampleVersion63();
     VerifyTargetOptions();
     return VerifyVersion56Compatibility();

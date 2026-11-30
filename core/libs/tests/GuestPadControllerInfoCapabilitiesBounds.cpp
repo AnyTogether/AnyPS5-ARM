@@ -131,7 +131,7 @@ int main() {
     Require(scePadOpenExt(0x10000000, PAD_PORT_TYPE_SPECIAL, 1, &extParam) == errorInvalidArg);
     Require(scePadOpenExt(0x10000000, PAD_PORT_TYPE_SPECIAL, 0, &extParam) == errorDeviceNotConnected);
     // The fork opens a standard port through scePadOpenExt as scePadOpen does (2d0c051852), where
-    // upstream reports it as not implemented: the handle is the one scePadOpen gives below.
+    // upstream reports it as not implemented: the handle is the standard pad's for the rest of the test.
     const int standardExt = scePadOpenExt(0x10000000, PAD_PORT_TYPE_STANDARD, 0, &extParam);
     Require(standardExt > 0);
 
@@ -145,9 +145,10 @@ int main() {
     }
     Require(threwOpenExt2);
 
-    const int standard = scePadOpen_nid_postfix(0x10000000, PAD_PORT_TYPE_STANDARD, 0, nullptr);
-    Require(standard > 0);
-    Require(standard == standardExt);
+    // That port is open now, so scePadOpen reports it as already open (upstream 8a0ccc23c5).
+    constexpr int errorAlreadyOpened = static_cast<int>(0x80920004u);
+    Require(scePadOpen_nid_postfix(0x10000000, PAD_PORT_TYPE_STANDARD, 0, nullptr) == errorAlreadyOpened);
+    const int standard = standardExt;
 
     const int special = scePadOpen_nid_postfix(0x10000000, PAD_PORT_TYPE_SPECIAL, 0, nullptr);
     Require(special > 0);
