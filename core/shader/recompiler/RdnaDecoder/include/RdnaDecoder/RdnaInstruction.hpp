@@ -5,9 +5,15 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace ShaderRecompiler {
+
+// A decoder refusal that names the opcode field it could not decode: "<reason>: opcode 0x<hex>".
+// An all-zero instruction word decodes as VOP2 opcode 0, so "VOP2 ...: opcode 0x0" usually means
+// the decoder read zeros rather than code.
+std::string RdnaOpcodeRefusal(std::string_view reason, std::uint32_t opcode);
 
 class UnsupportedInstructionError : public std::runtime_error {
 public:
