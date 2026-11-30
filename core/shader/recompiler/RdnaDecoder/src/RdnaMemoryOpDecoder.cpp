@@ -373,7 +373,7 @@ const MemoryOpcodeInfo& lookupOpcode(const MemoryOpcodeInfo (&table)[Size], std:
             return entry;
         }
     }
-    throw std::runtime_error(notSupportedReason);
+    throw std::runtime_error(RdnaOpcodeRefusal(notSupportedReason, encoding));
 }
 
 std::uint32_t signExtend(std::uint32_t value, std::uint32_t bits) {

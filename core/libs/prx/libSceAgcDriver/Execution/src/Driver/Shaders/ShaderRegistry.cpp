@@ -7,6 +7,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/TableCallTrace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -1079,6 +1080,8 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
     constexpr std::size_t limitCallees = 64u;
     const auto slot = call.userDataRegister - request.context.userDataBaseRegister;
     ShaderRecompiler::ShaderBufferResource descriptor{};
+    const bool trace = TraceTableCalls();
+    TableCallTraceTable traced{request.shader.codeAddress, call.programCounter, call.descriptorInUserData ? "user-data" : call.constantPointer ? "constant-pointer" : "pointer"};
     if (call.descriptorInUserData) {
         if (slot + 4u > request.context.userData.size()) throw std::runtime_error("its call table descriptor is outside the user data");
         std::uint32_t words[4]{};
@@ -1086,6 +1089,7 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
         std::memcpy(descriptor.fields.data(), words, sizeof(words));
     } else {
         const auto pointer = call.constantPointer ? *call.constantPointer : static_cast<std::uint64_t>(request.context.userData[slot]) | static_cast<std::uint64_t>(request.context.userData[slot + 1u]) << 32u;
+        traced.descriptorAddress = pointer + call.descriptorOffset;
         const auto words = ReadGuestBytes(pointer + call.descriptorOffset, 16u, "call table descriptor", dependencies);
         std::memcpy(descriptor.fields.data(), words.data(), words.size());
     }
@@ -1099,9 +1103,18 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
     const auto table = bytes == 0u ? std::vector<std::uint8_t>{} : ReadGuestBytes(descriptor.Base48(), bytes, "call table", dependencies, false);
     auto dependency = std::make_shared<ShaderRecompiler::SrtGuestWords>();
     std::set<std::uint64_t> targets;
+    std::map<std::uint64_t, std::pair<std::uint64_t, std::size_t>> holders;
     for (std::uint64_t offset = call.entryOffset; offset + 8u <= bytes; offset += call.entryStride) {
         std::uint64_t target = 0;
         std::memcpy(&target, table.data() + offset, sizeof(target));
+        if (trace) {
+            ++traced.entries;
+            if (target != 0u) {
+                ++traced.nonzeroEntries;
+                auto& held = holders.try_emplace(target, offset, 0u).first->second;
+                ++held.second;
+            }
+        }
         const auto address = descriptor.Base48() + offset;
         if (!dependency->runs.empty() && address <= dependency->runs.back().first + dependency->runs.back().second * sizeof(std::uint32_t)) {
             auto& run = dependency->runs.back();
@@ -1120,8 +1133,44 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
     RecordLinkDependency(std::move(dependency), dependencies);
     if (split && targets.size() > splitCallees) throw std::runtime_error("its call table holds " + std::to_string(targets.size()) + " distinct targets; at most " + std::to_string(splitCallees) + " are split");
     if (!split && targets.size() > limitCallees) throw std::runtime_error("its call table holds " + std::to_string(targets.size()) + " distinct targets; at most " + std::to_string(limitCallees) + " are linked");
+    if (trace) {
+        const auto pending = [](std::uint64_t address, std::size_t length) {
+            if (length == 0u) return "none";
+            std::vector<std::byte> known(length);
+            switch (Driver::QueryPendingSpan(address, length, known)) {
+            case ShaderMemory::PendingWrite::None: return "none";
+            case ShaderMemory::PendingWrite::Sync: return "queued-draw";
+            case ShaderMemory::PendingWrite::Raw: case ShaderMemory::PendingWrite::VerifyRaw: return "gpu-write";
+            case ShaderMemory::PendingWrite::KnownValue: case ShaderMemory::PendingWrite::VerifyKnownValue: return "known-value";
+            }
+            return "unknown";
+        };
+        traced.nestedDescriptorOffset = call.nestedDescriptorOffset;
+        traced.tableBase = descriptor.Base48();
+        traced.tableBytes = bytes;
+        traced.recordStride = descriptor.Stride();
+        traced.records = descriptor.NumRecords();
+        traced.entryOffset = call.entryOffset;
+        traced.entryStride = call.entryStride;
+        traced.tablePending = pending(descriptor.Base48(), static_cast<std::size_t>(std::min<std::uint64_t>(bytes, 1u << 20u)));
+        traced.targets = targets.size();
+        std::fprintf(stderr, "%s\n", FormatTableCallTable(traced).c_str());
+        for (const auto& [target, held] : holders) {
+            std::array<std::uint32_t, 4> words{};
+            const bool readable = target % 4u == 0u && GuestMemory::Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(target)), sizeof(words));
+            if (readable) GuestMemory::Read(target, std::as_writable_bytes(std::span(words)));
+            const TableCallTraceTarget line{request.shader.codeAddress, call.programCounter, descriptor.Base48(), call.entryStride == 0u ? 0u : (held.first - call.entryOffset) / call.entryStride, held.first, held.second, target, target, readable, readable ? pending(target, sizeof(words)) : "none", readable ? std::span<const std::uint32_t>(words) : std::span<const std::uint32_t>{}};
+            std::fprintf(stderr, "%s\n", FormatTableCallTarget(line).c_str());
+        }
+    }
     std::vector<ShaderRecompiler::TableCallee> callees;
-    for (const auto target : targets) callees.push_back({target, ReadUserDataCallee(target, call.linkRegister, dependencies, true)});
+    for (const auto target : targets) {
+        try {
+            callees.push_back({target, ReadUserDataCallee(target, call.linkRegister, dependencies, true)});
+        } catch (const std::exception& error) {
+            throw std::runtime_error("its target " + hexText(target) + " in the call table at " + hexText(descriptor.Base48()) + ": " + error.what());
+        }
+    }
     return callees;
 }
 
