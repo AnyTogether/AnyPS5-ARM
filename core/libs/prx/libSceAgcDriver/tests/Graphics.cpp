@@ -14002,6 +14002,47 @@ void meshArgumentTests() {
     Require(refused(0xffffffffu, 0xffffffffu), "a product of groups and instances past 64 bits is refused");
 }
 
+// Issue #200: without VK_EXT_mesh_shader (MoltenVK) the mesh limits stay zero and the mesh stage
+// runs as compute, writing each primitive's layer through its pass-through vertex stage. A layered
+// draw there must not take the window split, which needs a nonzero maxMeshOutputLayers.
+void meshLayerWindowTests() {
+    using AgcDriver::Graphics::MeshLayerWindows;
+    using Stage = ShaderRecompiler::ShaderStage;
+    AgcDriver::Graphics::Context context{};
+    AgcDriver::Graphics::State state{};
+    state.stages.path = AgcDriver::Graphics::ShaderPath::Geometry;
+    state.stages.mesh = ShaderRecompiler::MeshConfiguration{4u, 4u, 12u, 12u, 4u, 64u, 1024u, 0u, 4u};
+    state.layerExports = 1u << 18u;
+    state.renderLayers = 33u;
+    const AgcDriver::Pm4::DrawParameters draw{0, 6u * 33u, 0, 1, 0, false};
+    ShaderRecompiler::RecompileResult emulatedMesh;
+    emulatedMesh.meshEmulation = ShaderRecompiler::MeshEmulationRole::Compute;
+    ShaderRecompiler::RecompileResult passthrough;
+    passthrough.meshEmulation = ShaderRecompiler::MeshEmulationRole::Passthrough;
+    ShaderRecompiler::RecompileResult nativeMesh;
+    ShaderRecompiler::RecompileResult fragment;
+    const std::vector<AgcDriver::Graphics::CompiledShader> emulated{{Stage::Mesh, &emulatedMesh, 0}, {Stage::Vertex, &passthrough, 0}, {Stage::Fragment, &fragment, 0}};
+    const std::vector<AgcDriver::Graphics::CompiledShader> native{{Stage::Mesh, &nativeMesh, 0}, {Stage::Fragment, &fragment, 0}};
+    Require(context.meshLimits.maxMeshOutputLayers == 0u, "a device without VK_EXT_mesh_shader reports no mesh output layers");
+    Require(!MeshLayerWindows(context, state, draw, emulated), "an emulated mesh draw into 33 layers on a device with no mesh output layer limit took the window split");
+    context.meshLimits.maxMeshOutputLayers = 8u;
+    Require(!MeshLayerWindows(context, state, draw, emulated), "an emulated mesh draw was split by a mesh output layer limit its compute stage does not have");
+    Require(MeshLayerWindows(context, state, draw, native), "a native mesh draw into 33 layers past an 8-layer limit was not split into windows");
+    context.meshLimits.maxMeshOutputLayers = 33u;
+    Require(!MeshLayerWindows(context, state, draw, native), "a native mesh draw within the mesh output layer limit was split");
+    context.meshLimits.maxMeshOutputLayers = 8u;
+    auto unlayered = state;
+    unlayered.layerExports = 0u;
+    Require(!MeshLayerWindows(context, unlayered, draw, native), "a mesh draw that exports no layer was split");
+    auto empty = draw;
+    empty.instanceCount = 0u;
+    Require(!MeshLayerWindows(context, state, empty, native), "a mesh draw of no instances was split");
+    auto vertex = state;
+    vertex.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
+    vertex.stages.mesh.reset();
+    Require(!MeshLayerWindows(context, vertex, draw, native), "a vertex draw was split into mesh layer windows");
+}
+
 void meshLimitTests() {
     AgcDriver::Graphics::Context context{};
     context.meshLimits.maxMeshWorkGroupInvocations = 128;
@@ -16422,6 +16463,7 @@ int main(int argc, char** argv) {
         unitShadowBudgetTests();
         sampledBudgetReportTests();
         meshArgumentTests();
+        meshLayerWindowTests();
         meshLimitTests();
         meshIndexBufferTests();
         stagingPoolBudgetTests();
