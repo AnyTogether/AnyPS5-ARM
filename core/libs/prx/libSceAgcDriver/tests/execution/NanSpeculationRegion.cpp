@@ -307,11 +307,21 @@ std::size_t PackedNanTests(std::span<const std::uint32_t> words) {
     return tests;
 }
 
+// An f32 NaN test: x != x, or the fork's (bits & 0x7fffffff) > 0x7f800000 (EmitFPIsNan32 tests the bits,
+// since Metal evaluated x != x as false for a NaN converted from f16).
 std::size_t WordNanTests(std::span<const std::uint32_t> words) {
+    std::uint32_t infinity = 0;
+    for (std::size_t offset = 5; offset < words.size();) {
+        const auto count = words[offset] >> spv::WordCountShift;
+        if ((words[offset] & spv::OpCodeMask) == spv::OpConstant && count == 4u && words[offset + 3u] == 0x7f800000u) infinity = words[offset + 2u];
+        offset += count;
+    }
     std::size_t tests = 0;
     for (std::size_t offset = 5; offset < words.size();) {
         const auto count = words[offset] >> spv::WordCountShift;
-        if ((words[offset] & spv::OpCodeMask) == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
+        const auto op = words[offset] & spv::OpCodeMask;
+        if (op == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
+        if (op == spv::OpUGreaterThan && count == 5u && infinity != 0u && words[offset + 4u] == infinity) ++tests;
         offset += count;
     }
     return tests;
