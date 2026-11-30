@@ -315,20 +315,37 @@ std::size_t PackedNanTests(std::span<const std::uint32_t> words) {
 // (OpSelect) or is negated (OpLogicalNot), as a repair test does, counts. With verbose, each test of the
 // fork's form is described on stderr.
 std::size_t WordNanTests(std::span<const std::uint32_t> words, bool verbose = false) {
-    // Every opcode read here has its result type and result id in words 1 and 2.
+    // Every opcode read here has its result type and result id in words 1 and 2. Any other instruction's
+    // word 2 is taken as its result id only inside functions (types, names and decorations come before
+    // the first OpFunction) and only where that id is first seen: a definition comes before the
+    // instructions that read it (OpStore, for one, has its object in word 2).
+    bool inFunction = false;
     std::map<std::uint32_t, std::uint32_t> constants;
     std::map<std::uint32_t, std::uint32_t> opcodes;
     std::map<std::uint32_t, std::uint32_t> bitcasts;
     std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> magnitudes;
     std::vector<std::pair<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>> compares;
     std::multimap<std::uint32_t, std::uint32_t> users;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> operandsOf;
+    std::multimap<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> allUsers;
     std::size_t tests = 0;
     for (std::size_t offset = 5; offset < words.size();) {
         const auto count = words[offset] >> spv::WordCountShift;
         const auto op = words[offset] & spv::OpCodeMask;
         if (count == 0u) break;
         if (op == spv::OpFUnordNotEqual && count == 5u && words[offset + 3u] == words[offset + 4u]) ++tests;
-        if (count >= 3u) opcodes[words[offset + 2u]] = op;
+        inFunction = inFunction || op == spv::OpFunction;
+        if (count >= 3u && inFunction) opcodes.emplace(words[offset + 2u], op);
+        if (verbose && count >= 3u && inFunction) {
+            std::vector<std::uint32_t> operands(words.begin() + static_cast<std::ptrdiff_t>(offset + 3u), words.begin() + static_cast<std::ptrdiff_t>(offset + count));
+            // Readers by every word but the result id, so an instruction without a result (a branch on
+            // the test, a store) is listed too, by its word 2.
+            for (std::size_t word = offset + 1u; word < offset + count; ++word) {
+                if (word != offset + 2u) allUsers.emplace(words[word], std::pair{words[offset + 2u], op});
+            }
+            operandsOf.emplace(words[offset + 2u], std::move(operands));
+            if (op == spv::OpFAdd || op == spv::OpFSub || op == spv::OpFMul || op == spv::OpExtInst) std::cerr << "nan-dump: %" << words[offset + 2u] << " = opcode " << op << "\n";
+        }
         if (op == spv::OpConstant && count == 4u) constants[words[offset + 2u]] = words[offset + 3u];
         if (op == spv::OpBitcast && count == 4u) bitcasts[words[offset + 2u]] = words[offset + 3u];
         if (op == spv::OpBitwiseAnd && count == 5u) magnitudes[words[offset + 2u]] = {words[offset + 3u], words[offset + 4u]};
@@ -354,13 +371,19 @@ std::size_t WordNanTests(std::span<const std::uint32_t> words, bool verbose = fa
         const auto source = bitcast != bitcasts.end() ? opcodeOf(bitcast->second) : 0u;
         const bool arithmetic = source == spv::OpFAdd || source == spv::OpFSub || source == spv::OpFMul || source == spv::OpExtInst;
         bool repair = false;
-        std::string uses;
         const auto [first, last] = users.equal_range(id);
         for (auto user = first; user != last; ++user) {
             repair = repair || user->second == spv::OpSelect || user->second == spv::OpLogicalNot;
-            uses += " " + std::to_string(user->second);
         }
-        if (verbose) std::cerr << "nan flag pruning: bit test " << id << " of an opcode " << source << " value, used by opcodes" << (uses.empty() ? std::string(" (none read)") : uses) << "\n";
+        if (verbose) {
+            const auto value = bitcast != bitcasts.end() ? bitcast->second : 0u;
+            std::cerr << "nan-dump: bit test %" << id << " of %" << value << " (opcode " << source << ", operands";
+            for (const auto operand : operandsOf[value]) std::cerr << " %" << operand << ":" << opcodeOf(operand);
+            std::cerr << "), read by";
+            const auto [from, to] = allUsers.equal_range(id);
+            for (auto user = from; user != to; ++user) std::cerr << " %" << user->second.first << ":" << user->second.second;
+            std::cerr << (arithmetic && !repair ? ", counted" : ", not counted") << "\n";
+        }
         if (arithmetic && !repair) ++tests;
     }
     return tests;
@@ -401,6 +424,12 @@ std::size_t RunPruneCase(AgcDriver::VulkanDevice& device, const PruneCase& test,
     if ((std::string(test.name) == "copy" || test.partialExec) && PackedNanTests(result.spirv.Words()) != 1u) {
         std::cerr << "nan flag pruning: a packed product read only by a checked packed sum kept its own NaN test (" << PackedNanTests(result.spirv.Words()) << " tests)\n";
         ++failures;
+    }
+    // A description of every f32 NaN bit test of the word copy, to tell the speculation's own checks from
+    // the others (read from LastTest.log: the test passes).
+    if (std::string(test.name) == "word copy") {
+        std::cerr << "nan-dump: word copy, ieee " << ieee << "\n";
+        static_cast<void>(WordNanTests(result.spirv.Words(), true));
     }
     if (std::string(test.name) == "word copy" && WordNanTests(result.spirv.Words()) != 1u) {
         std::cerr << "nan flag pruning: an f32 product read only by a checked f32 sum kept its own NaN test (" << WordNanTests(result.spirv.Words(), true) << " tests)\n";
