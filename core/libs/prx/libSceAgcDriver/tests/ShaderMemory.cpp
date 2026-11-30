@@ -12710,10 +12710,10 @@ std::vector<std::uint32_t> gcnImageProgram(std::span<const std::uint32_t, 4> add
     };
 }
 
-ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, std::uint64_t address) {
+// multisampledStorage offers StorageImageMultisample. Without it, as on MoltenVK, the fork declares
+// multisampled images single-sampled (SpirvEmitter's singleSampleImages).
+ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, std::uint64_t address, bool multisampledStorage = true) {
     using namespace ShaderRecompiler;
-    // StorageImageMultisample: without it the fork declares multisampled images single-sampled (for
-    // devices without shaderStorageImageMultisample), and the 2D MSAA load checks need the MSAA type.
     static constexpr std::array<std::uint32_t, 8> capabilities{29u, spv::CapabilityInt64, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess, spv::CapabilitySampled1D, spv::CapabilityImage1D, spv::CapabilityImageQuery, spv::CapabilityStorageImageMultisample};
     static constexpr std::array<std::string_view, 2> extensions{"SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
     RecompileRequest request{};
@@ -12725,7 +12725,7 @@ ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t
     request.target.vulkanVersion = 0x00401000u;
     request.target.spirvVersion = 0x00010300u;
     request.target.subgroupSize = 64;
-    request.target.supportedCapabilities = capabilities;
+    request.target.supportedCapabilities = std::span<const std::uint32_t>(capabilities).first(multisampledStorage ? capabilities.size() : capabilities.size() - 1u);
     request.target.supportedExtensions = extensions;
     request.target.bdaAbiVersion = BdaAbi::Version;
     request.target.fragmentShaderBarycentricEnabled = false;
@@ -12735,7 +12735,7 @@ ShaderRecompiler::RecompileRequest gcnImageRequest(std::span<const std::uint32_t
 
 class GcnImageModule {
 public:
-    GcnImageModule(const std::vector<std::uint32_t>& code, const std::array<std::uint32_t, 8>& descriptor) {
+    GcnImageModule(const std::vector<std::uint32_t>& code, const std::array<std::uint32_t, 8>& descriptor, bool multisampledStorage = true) {
         using namespace ShaderRecompiler;
         static std::uint64_t nextAddress = 0x24000u;
         std::array<std::uint32_t, 4> output{};
@@ -12748,7 +12748,7 @@ public:
         std::copy(outputV.begin(), outputV.end(), srt.begin() + 16);
         const auto srtAddress = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(srt.data()));
         const std::array<std::uint32_t, 2> userData{static_cast<std::uint32_t>(srtAddress), static_cast<std::uint32_t>(srtAddress >> 32u)};
-        auto request = gcnImageRequest(code, userData, nextAddress += 0x1000u);
+        auto request = gcnImageRequest(code, userData, nextAddress += 0x1000u, multisampledStorage);
         AgcDriver::ShaderMemory memory({});
         const auto capture = memory.Capture(request);
         const auto memoryRegions = memory.Regions();
@@ -12896,6 +12896,15 @@ void verifyGcnMultisampleLoadAddress() {
         require(module.FetchesMultisampled(fetch), "GCN MSAA load: the fetched image is not multisampled");
         require(module.Components(fetch.coordinate) == std::vector<std::uint32_t>{1u, 2u}, "GCN MSAA load: the coordinate is not the first two address registers");
         require(fetch.sample != 0u && module.Root(fetch.sample) == 3u, "GCN MSAA load: the sample index is not the third address register");
+    }
+    // Without multisampled storage images (MoltenVK) the fork's fallback: the same load reads sample 0 of a
+    // single-sampled image, at LOD 0, from the same two coordinate registers.
+    const GcnImageModule single(code, gcnMultisampleDescriptor(), false);
+    require(!single.fetches.empty(), "GCN MSAA load without multisampled storage: no image fetch was emitted");
+    for (const auto& fetch : single.fetches) {
+        require(!single.FetchesMultisampled(fetch), "GCN MSAA load without multisampled storage: the fetched image is multisampled");
+        require(single.Components(fetch.coordinate) == std::vector<std::uint32_t>{1u, 2u}, "GCN MSAA load without multisampled storage: the coordinate is not the first two address registers");
+        require(fetch.sample == 0u, "GCN MSAA load without multisampled storage: the fetch has a sample operand");
     }
     expectFailure([&] { static_cast<void>(GcnImageModule(gcnImageProgram(sources, 0xf0040f00u, 0x00020400u), gcnMultisampleDescriptor())); }, "incompatible with the static runtime image interface", "GCN MSAA load: a mip load through a 2D MSAA T# was accepted");
     constexpr std::array<std::uint32_t, 4> sampleSources{0xf0u, 0xf2u, 0xf4u, 0xf6u};
