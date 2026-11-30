@@ -350,6 +350,12 @@ void ReadRdnaLiteralOperands(std::span<const std::uint32_t> code, std::uint32_t 
     SetRdnaRawWords(instruction, code, wordIndex, instruction.wordCount);
 }
 
+std::string RdnaOpcodeRefusal(std::string_view reason, std::uint32_t opcode) {
+    char suffix[32];
+    std::snprintf(suffix, sizeof(suffix), ": opcode 0x%x", opcode);
+    return std::string(reason) + suffix;
+}
+
 void SetRdnaUnsupported(RdnaInstruction& instruction, RdnaInstructionFamily family, std::uint32_t opcodeId, const char* reason) {
     throw std::invalid_argument("unsupported RDNA instruction, family=" + std::to_string(static_cast<std::uint32_t>(family)) + " opcode=" + toHexString(opcodeId) + " reason=" + reason + " pc=" + toHexString(instruction.programCounter));
 }
