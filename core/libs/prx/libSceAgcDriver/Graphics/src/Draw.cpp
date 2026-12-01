@@ -1379,6 +1379,12 @@ std::optional<MeshGrid> MeshGridFor(const Context& context, std::uint32_t groups
     return MeshGrid{columns, instances, layers, layers > 1u ? columns : 0u};
 }
 
+bool MeshLayerWindows(const Context& context, const State& state, const Pm4::DrawParameters& draw, std::span<const CompiledShader> shaders) {
+    if (!state.stages.mesh || state.layerExports == 0u || state.renderLayers <= context.meshLimits.maxMeshOutputLayers) return false;
+    if (std::ranges::any_of(shaders, [](const CompiledShader& shader) { return EmulatedMesh(shader); })) return false;
+    return draw.indirect || (draw.indexCount != 0u && draw.instanceCount != 0u);
+}
+
 MeshArguments ResolveMeshArguments(const Pm4::DrawArguments& record, const MeshArgumentRules& rules) {
     const auto first = rules.firstIgnored != 0u ? 0u : record.firstVertexOrIndex;
     const auto effective = first < rules.indexCount ? std::min(record.count, rules.indexCount - first) : 0u;
@@ -5449,7 +5455,7 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
         drawTessellationGeometry(context, state, draw, shaders, snapshots, trace);
         return DrawResult::Handled;
     }
-    if (state.stages.mesh && state.layerExports != 0u && state.renderLayers > context.meshLimits.maxMeshOutputLayers && (draw.indirect || (draw.indexCount != 0u && draw.instanceCount != 0u))) {
+    if (MeshLayerWindows(context, state, draw, shaders)) {
         const auto limit = context.meshLimits.maxMeshOutputLayers;
         Require(limit != 0u && !state.depth, "mesh layer windows require a nonzero output limit and color-only layered rendering");
         Require(std::ranges::all_of(shaders, [](const CompiledShader& shader) { return shader.program != nullptr && shader.program->layerReplaySafe; }), "mesh layer windows refuse shaders with guest memory writes, clocks or unproven side effects");
