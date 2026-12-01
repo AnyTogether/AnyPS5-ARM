@@ -1250,6 +1250,10 @@ if(BUILD_TESTING)
     set_property(TEST ${agcRegisteredTests} APPEND PROPERTY ENVIRONMENT "APS5_NO_PIPELINE_JOURNAL=1")
 endif()
 
+if(BUILD_TESTING AND APPLE)
+    set_property(TEST agc_driver_snapshot_page_digest APPEND PROPERTY ENVIRONMENT "APS5_NO_REGION_CACHE=1")
+endif()
+
 add_test_executable(agc_run_report_shader_failure_tests EXCLUDE_FROM_ALL tests/RunReportShaderFailure.cpp)
 target_link_libraries(agc_run_report_shader_failure_tests PRIVATE shader_recompiler_agc_driver libc)
 target_include_directories(agc_run_report_shader_failure_tests PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include)
