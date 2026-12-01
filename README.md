@@ -1,5 +1,7 @@
 # AnyPS5-ARM
 
+<a href="https://contrib.rocks/preview?repo=AnyTogether/AnyPS5-ARM"><img src="https://contrib.rocks/image?repo=AnyTogether/AnyPS5-ARM" alt="Contributors to AnyPS5-ARM" /></a>
+
 **Run PS5 games natively on Apple silicon Macs.**
 
 [Full guide in English and Turkish / Türkçe rehber](docs/user/GUIDE.md)
