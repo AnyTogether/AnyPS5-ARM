@@ -50,20 +50,10 @@ all     precise_wait                    Spin/sleep deadline test; upstream's own
 # macOS: x86-64 under Rosetta in a virtual machine, and no MoltenVK on the runner.
 macos   macos_fixtures                  Its argv fixture ends in int3, which stays exiting in the kernel under Rosetta.
 macos   guest_kernel_fcntl              Flaky under parallel ctest on macOS.
-macos   agc_thread_priority_refused_rt  Expects a refused real-time priority request to throw; macOS grants it.
-macos   agc_thread_priority_refused_high  Same as above, high priority.
-macos   guest_radix64                   Its 8-thread l64a loop makes each digit a GuestCopyOut, whose GuestArena::HostWrite takes the write watch's global lock on macOS: 0.36 s on main, over 20 s since upstream's checked copies (de7b12bdaa); the fault-recovering copy does not change that lock. Needs a look.
-macos   guest_icu_recovered_signatures  New upstream test: after udata_close unmaps a mapping, mincore under Rosetta (4 KiB pages on a 16 KiB-page kernel) fails without ENOMEM (DataMemoryClose.cpp:144, which now prints the errno); needs a look.
 macos   guest_libc_internal_exception_virtuals  New upstream test: host code catches a guest-thrown std::future_error by type, which macOS's libc++ names NSt3__112future_errorE, a different class from the guest's St12future_error; matching the two names makes the host handler take a guest object as its own (_Unwind_Resume aborts). Needs a look.
 macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host code catches, as int, an exception the guest runtime rethrows. On macOS the host catch runs libc++abi's personality, which takes the guest runtime's exception class (ANYPC++, Runtime.hpp) as foreign and matches only catch (...); on Linux and Windows the guest runtime is the host's. Fails on all three tries of the merge run 44859973962 ("did not rethrow its guest exception"). Needs a look.
-macos   agc_driver_pm4_priority_refused Same as above, for the PM4 queue priority.
-macos   agc_shared_write                Cannot inspect mapping lifetimes on macOS.
-macos   agc_write_tracking              Known macOS failure (also on the developers' Macs): a block outside the import window reads as written.
 macos   agc_submit_progress(_no_timeline)?  Needs a Vulkan device; the runner has no MoltenVK (also fails on the developers' Macs).
-macos   agc_driver_pipelined_prefetch   Known macOS failure: the AGC FS table cannot be mapped under Rosetta.
-macos   agc_driver_graphics             Known macOS hang: a failed map import is retried and the probe remap deadlocks on the imports mutex.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
-macos   guest_kernel_app_archive_mmap   Known macOS failure: mmap of a file read from app0.zar is not implemented there.
 macos   font_face_lifetime(_replace|_churn)?  The test finishes, then its process does not exit within the timeout under Rosetta on the runner.
 macos   guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
 macos   guest_ssl_transport_(kernel|net)  On the runner a server certificate passes the initial verify without a loaded CA (its trust store differs); needs a look.
@@ -77,25 +67,13 @@ macos   guest_poll                      Aborts on the macOS runner (virtual mach
 macos   guest_socket_pair               Aborts on the macOS runner (virtual machine networking); needs a look on real hardware.
 
 # macOS: upstream tests that came in or changed with the October 27 upstream merge and fail only on macOS.
-macos   guest_pthread_create_suspended  Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_raise_except(_trap_[0-9])?  Upstream test, fails on macOS/Rosetta, tracked (an enabled x87 exception does not trap).
-macos   guest_dinkumware_internals      Upstream test, fails on macOS/Rosetta, tracked (_Exp subnormal result classification).
-macos   agc_performance_overlay_statistics  Upstream test, fails on macOS/Rosetta, tracked (the system's commit charge cannot be read).
-macos   guest_jxr_stream                Upstream test, fails on macOS/Rosetta, tracked (packet mapping outside the guest arena).
-macos   guest_posix_spawn               Upstream test, fails on macOS/Rosetta, tracked.
-macos   net_ipv6only                    Upstream test, fails on macOS/Rosetta, tracked (IPV6_V6ONLY errno not mapped).
-macos   guest_raw_resolver              Upstream test, fails on macOS/Rosetta, tracked (numeric canonical name differs).
 macos   guest_dynamic_loader            Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_kernel_app_archive_archive  Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, fails on macOS/Rosetta, tracked (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
 macos   guest_sysmodule(_maps_scan)?    Upstream test, fails on macOS/Rosetta, tracked (aborts now and then, also on retries, since upstream changed it).
 
 # macOS: upstream tests from the November 2 upstream merge that fail the same way on upstream's own tree
 # (1348026318, built for x86-64 on a Mac, without any AnyTogether change).
-macos   guest_dinkumware_float_bits     Upstream test, aborts the same way on upstream's tree on macOS/Rosetta (x87 and SSE flags).
-macos   guest_dinkumware_division       Upstream test, fails the same way on upstream's tree on macOS/Rosetta (case 69: flags 2a, expected 28).
 macos   agc_unit_flags_allocation_failure_populated  Upstream test, fails the same way on upstream's tree on macOS ("failed growth changed the existing unit flags").
-macos   guest_set_env(_pending_[0-9])?  Upstream test, fails the same way on upstream's tree on macOS/Rosetta: unmasked x87 exceptions are not kept ("independent x87/SSE exception masks restored", "restored pending exception did not trap"), as guest_update_env.
 
 # macOS: upstream tests that came in or changed with the November 29 upstream merge (#202) and fail on
 # all three tries on the macOS runner (run 46331638537, job 141562656558); Linux and Windows pass them.
