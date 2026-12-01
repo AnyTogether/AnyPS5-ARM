@@ -575,13 +575,27 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
         throw;
     }
     const auto& graphics = decode->state;
+    static const bool tracePrograms = std::getenv("APS5_TRACE_DRAW_PROGRAMS") != nullptr;
+    const auto traceEntries = [](const auto& traced, const auto& tracedRoles) {
+        std::vector<DrawProgramTraceEntry> identities;
+        identities.reserve(traced.size());
+        for (std::size_t i = 0; i < traced.size(); ++i) identities.push_back({traced[i].binary.stage, tracedRoles[i], traced[i].snapshot->codeAddress, traced[i].binary.codeAddress});
+        return identities;
+    };
     if (graphics.stages.mesh && !localDevice->MeshShaders()) {
         const auto& mesh = *graphics.stages.mesh;
         const auto sharedBytes = static_cast<std::uint64_t>(mesh.ldsSizeDwords) * 4u + static_cast<std::uint64_t>(mesh.maxVertices) * 4u + 8u;
-        const char* reason = !localDevice->Target().meshAsCompute ? "geometry-path draws" : drawParameters.indirect ? "indirect geometry-path draws" : sharedBytes > localDevice->Target().maxWorkgroupSharedMemoryBytes ? "geometry-path draws whose workgroup memory exceeds the compute limit" : nullptr;
-        if (reason != nullptr) {
+        // An indirect draw's records are read on the CPU and drawn one by one (ClassifyIndirectDraw
+        // sends an emulated mesh program to the CPU path); APS5_NO_INDIRECT_MESH_EMULATION skips them.
+        static const bool indirectEmulation = std::getenv("APS5_NO_INDIRECT_MESH_EMULATION") == nullptr;
+        using Skip = GeometryDrawSkip;
+        const auto skip = !localDevice->Target().meshAsCompute ? std::optional(Skip::NoMeshEmulation) : drawParameters.indirect && !indirectEmulation ? std::optional(Skip::Indirect) : sharedBytes > localDevice->Target().maxWorkgroupSharedMemoryBytes ? std::optional(Skip::WorkgroupMemory) : std::nullopt;
+        if (skip) {
             static std::once_flag reported;
-            std::call_once(reported, [reason] { std::fprintf(stderr, "[gpu] the device has no mesh shaders; %s are skipped\n", reason); });
+            const auto* description = GeometryDrawSkipDescription(*skip);
+            std::call_once(reported, [description] { std::fprintf(stderr, "[gpu] the device has no mesh shaders; %s are skipped\n", description); });
+            CountSkippedGeometryDraw(*skip, tracePrograms);
+            if (tracePrograms) std::fprintf(stderr, "%s\n", FormatSkippedDrawProgramTrace(submission.serial, submission.queue, *skip, traceEntries(decode->programs, decode->roles)).c_str());
             return DrawVerdict::Nothing;
         }
     }
@@ -623,14 +637,8 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
     if (!drawParameters.indirect) setMeshIndexBuffer(drawParameters);
     else if (graphics.stages.mesh) setMeshIndexBuffer(Pm4::DrawParameters{drawParameters.indexAddress, std::max(drawParameters.indexCount, 1u), drawParameters.indexSize, 1, 0, drawParameters.indexed});
     const std::vector<Role>& roles = decode->roles;
-    static const bool tracePrograms = std::getenv("APS5_TRACE_DRAW_PROGRAMS") != nullptr;
     if (tracePrograms) {
-        std::vector<DrawProgramTraceEntry> identities;
-        identities.reserve(programs.size());
-        for (std::size_t i = 0; i < programs.size(); ++i) {
-            identities.push_back({programs[i].binary.stage, roles[i], programs[i].snapshot->codeAddress, programs[i].binary.codeAddress});
-        }
-        const auto line = FormatDrawProgramTrace(submission.serial, submission.queue, identities);
+        const auto line = FormatDrawProgramTrace(submission.serial, submission.queue, traceEntries(programs, roles));
         std::fprintf(stderr, "%s\n", line.c_str());
     }
     phaseTiming.Phase(DrawRowDecode);
@@ -1224,6 +1232,9 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
     if (!programs.empty() && programResults.front() != nullptr && programResults.front()->meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute) {
         static const ShaderRecompiler::RecompileResult noFragment;
         const auto* fragment = programResults.back() != nullptr && programs.back().binary.stage == Stage::Fragment ? programResults.back() : &noFragment;
+        // The CPU path for indirect records appends copies of the programs to `results` after this;
+        // reserving for them keeps the pass-through stage's address stable.
+        results.reserve(programs.size() + 2u);
         results.push_back(ShaderRecompiler::BuildMeshPassthroughVertexShader(*programResults.front(), *fragment, localDevice->Target(), graphics.layerExports != 0));
         stages.insert(stages.begin() + 1, Graphics::CompiledShader{Stage::Vertex, &results.back(), 0});
     }

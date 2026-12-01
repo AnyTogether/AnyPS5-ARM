@@ -471,7 +471,7 @@ The `gpu` track holds one `batch` slice per recorder batch, from the batch's tim
 
 With any of the three switches set, the recorder writes a timestamp pair per batch for the whole run, as with `APS5_PROFILE_DRAW`. Without them, a `PerformanceTimer`, a GPU mutex acquisition, a memory wait, a pipeline drain that waits (one more for a `WAIT_REG_MEM` at the packet gate) and a read of batch timestamps each cost one more predictable branch.
 
-Set `APS5_TRACE_DRAW_PROGRAMS=1` (any value) to print one `[draw-programs]` line on stderr per draw, with the submission serial, the queue, and for each selected program its stage and role, the shader's code address and its entry address (`vertex/main=0x100000(entry=0x100040)`). It is for comparing the shaders a draw selects with shader-preparation failure logs; it reads no GPU state.
+Set `APS5_TRACE_DRAW_PROGRAMS=1` (any value) to print one `[draw-programs]` line on stderr per draw, with the submission serial, the queue, and for each selected program its stage and role, the shader's code address and its entry address (`vertex/main=0x100000(entry=0x100040)`). It is for comparing the shaders a draw selects with shader-preparation failure logs; it reads no GPU state. A mesh draw that a device without mesh shaders skips prints the same fields after `[draw-programs] SKIPPED reason=<reason>` (`no-mesh-emulation`, `indirect` or `workgroup-memory`), and `[draw-programs] skipped geometry-path draws this run: ...` gives the run's skipped draws per reason, every ten seconds while draws are skipped and once at exit.
 
 ### Summaries for a long session
 

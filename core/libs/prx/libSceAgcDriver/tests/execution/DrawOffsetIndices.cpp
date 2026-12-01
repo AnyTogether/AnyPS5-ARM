@@ -829,6 +829,33 @@ std::string Run(Fixture& fixture) {
             failures += Classified(fixture, what, vertex, staleUserData, draw, std::nullopt, Rule::Constant, true);
         }
     }
+    {
+        // A one-record mesh draw that names no register for its offsets is drawn from its record on
+        // the GPU, unless its mesh program runs as compute (no VK_EXT_mesh_shader): the emulated
+        // dispatch needs its counts on the CPU, so its records are read and drawn one by one.
+        auto state = fixture.State();
+        state.stages.path = AgcDriver::Graphics::ShaderPath::Geometry;
+        state.stages.mesh = ShaderRecompiler::MeshConfiguration{4u, 4u, 12u, 12u, 4u, 64u, 1024u, 0u, 4u};
+        auto mesh = fixture.Vertex(VertexCode, staleUserData);
+        mesh.vertexOffsetSgpr = -1;
+        mesh.instanceOffsetSgpr = -1;
+        mesh.vertexOffsetShared = false;
+        mesh.instanceOffsetShared = false;
+        mesh.vertexOffsetConflict = false;
+        mesh.instanceOffsetConflict = false;
+        const auto classify = [&](const ShaderRecompiler::RecompileResult& program) {
+            AgcDriver::Pm4::DrawParameters draw{0, 0, 0, 0, 0, false, 0, 0};
+            draw.indirect = AgcDriver::Pm4::DrawParameters::IndirectDraw{reinterpret_cast<std::uintptr_t>(fixture.Records() + 48), 0x24u, 16u, 16u, 1u, false, 0u, NoLocation, NoLocation, NoLocation, false, 0u};
+            return AgcDriver::DriverDetail::Driver::ClassifyIndirectDraw(program, state, Program(staleUserData), fixture.device, draw, false);
+        };
+        const auto native = classify(mesh);
+        std::cout << "one-record mesh indirect draw: classified to " << PathName(native) << '\n';
+        if (native) failures += "a one-record mesh indirect draw that names no offset register was classified to " + PathName(native) + ", expected the GPU\n";
+        mesh.meshEmulation = ShaderRecompiler::MeshEmulationRole::Compute;
+        const auto emulated = classify(mesh);
+        std::cout << "one-record emulated mesh indirect draw: classified to " << PathName(emulated) << '\n';
+        if (emulated != Path::NonVertexPath) failures += "a one-record indirect draw of a mesh program run as compute was classified to " + PathName(emulated) + ", expected the CPU path (" + AgcDriver::Graphics::IndirectDrawPathName(Path::NonVertexPath) + ")\n";
+    }
     return failures;
 }
 
