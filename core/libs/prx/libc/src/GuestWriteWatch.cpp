@@ -1393,8 +1393,13 @@ public:
         if (end <= begin) return;
         withoutTraps(begin, end, true, SiteBeginHost, [&] {
             _hostWrites.emplace_back(begin, end);
-            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
+            bool partial = false;
+            forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
+                if ((state & PROT_WRITE) == 0) partial = true;
+            });
+            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
                 if ((state & PROT_WRITE) == 0) return;
+                if (partial && openCompared(page, state, heat)) return;
                 if ((state & Protected) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
                 state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Written);
             });
@@ -1960,6 +1965,19 @@ private:
 
     bool snapshot(std::uintptr_t page) {
         return guarded([&] { std::memcpy(_snapshots.at(page).get(), reinterpret_cast<const void*>(page), _page); });
+    }
+
+    bool openCompared(std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
+        if (!_hotPages || (state & (Protected | Written | Hot | PROT_READ)) != (Protected | PROT_READ)) return false;
+        _snapshots[page] = std::make_unique<std::uint8_t[]>(_page);
+        if (!snapshot(page)) {
+            _snapshots.erase(page);
+            return false;
+        }
+        ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
+        state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Hot);
+        heat = HotFaults;
+        return true;
     }
 
     // APS5_PROFILE_DRAW: what collections walk ([watch] line every 10 s).
