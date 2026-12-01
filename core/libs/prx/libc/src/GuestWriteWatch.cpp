@@ -1394,6 +1394,7 @@ public:
         withoutTraps(begin, end, true, SiteBeginHost, [&] {
             _hostWrites.emplace_back(begin, end);
             forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
+                if ((state & PROT_WRITE) == 0) return;
                 if ((state & Protected) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
                 state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Written);
             });
