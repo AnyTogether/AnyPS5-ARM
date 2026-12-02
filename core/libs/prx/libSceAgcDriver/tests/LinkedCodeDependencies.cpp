@@ -129,6 +129,7 @@ struct Inputs {
     alignas(16) std::array<std::uint32_t, 4> outerDescriptor{};
     alignas(256) std::array<std::uint32_t, 64> output{};
     std::uint32_t data = 7u;
+    alignas(4096) std::array<std::uint32_t, 1024> undecodable{};
 };
 
 void Require(bool condition, const char* message) {
@@ -183,15 +184,17 @@ void Run(const std::string& mode, std::string_view watch) {
     auto& OuterDescriptor = allWatched || watch == "--watch-descriptor" ? arena->outerDescriptor : ordinary->outerDescriptor;
     auto& Output = allWatched ? arena->output : ordinary->output;
     auto& Data = allWatched ? arena->data : ordinary->data;
+    auto& Undecodable = allWatched ? arena->undecodable : ordinary->undecodable;
     First[0] = 0x4a020285u;
     First[1] = 0xbe80200eu;
     Second[0] = 0x4a0202c0u;
     Second[1] = 0xbe80200eu;
     const auto first = reinterpret_cast<std::uintptr_t>(First.data());
     const auto second = reinterpret_cast<std::uintptr_t>(Second.data());
+    const auto undecodable = reinterpret_cast<std::uintptr_t>(Undecodable.data());
     const bool verify = mode.starts_with("data-hit-verify");
     const bool table = verify ? mode == "data-hit-verify-table" : mode != "direct" && mode != "eviction" && mode != "disabled" && mode != "final-direct";
-    Table = {first, 0u, 0u, 0u};
+    Table = {first, 0u, mode == "unlinked-target" ? undecodable : 0u, 0u};
     OtherTable = {second, 0u, 0u, 0u};
     const auto tableAddress = reinterpret_cast<std::uintptr_t>(Table.data());
     Descriptor = {static_cast<std::uint32_t>(tableAddress), static_cast<std::uint32_t>(tableAddress >> 32u) | (16u << 16u), 2u, 0x31016facu};
@@ -274,6 +277,17 @@ void Run(const std::string& mode, std::string_view watch) {
             Table[2] = 0u;
             Descriptor[0] = static_cast<std::uint32_t>(tableAddress);
         }
+        return;
+    }
+    if (mode == "unlinked-target") {
+        Require(original->linking != nullptr && original->linking->Overlaps(undecodable, 16u), "the left-out target is not a linking dependency");
+        Undecodable[0] = 0x4a0202c0u;
+        Undecodable[1] = 0xbe80200eu;
+        AgcDriver::GuestMemory::BumpCollectEpoch();
+        Require(DriverTestAccess::Lookup(*shader, request) == nullptr, "a left-out target that became code reused the stale link");
+        const auto relinked = DriverTestAccess::Insert(shader, request);
+        Require(relinked != nullptr && relinked->compiled->variantId != original->compiled->variantId, "a left-out target that became code was not linked");
+        std::puts("an undecodable target was left out and linked once it became code");
         return;
     }
     if (mode == "unused") {

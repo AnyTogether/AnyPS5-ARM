@@ -1074,6 +1074,25 @@ std::vector<std::uint8_t> ReadGuestBytes(std::uint64_t address, std::uint64_t by
     return data;
 }
 
+void LeaveOutTableCallee(std::uint64_t shader, std::uint32_t programCounter, std::uint64_t table, std::uint64_t target, const std::string& reason, std::vector<std::shared_ptr<const ShaderRecompiler::SrtGuestWords>>& dependencies) {
+    constexpr std::uint64_t page = 4096u;
+    constexpr std::size_t watchedWords = 16u;
+    const auto count = std::min<std::size_t>(watchedWords, static_cast<std::size_t>((page - target % page) / sizeof(std::uint32_t)));
+    std::vector<std::uint32_t> words(count);
+    if (target % 4u == 0u && GuestMemory::Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(target)), count * sizeof(std::uint32_t))) {
+        GuestMemory::Read(target, std::as_writable_bytes(std::span(words)));
+        RecordLinkDependency(target, std::as_bytes(std::span(words)), dependencies);
+    }
+    static std::mutex mutex;
+    static std::set<std::tuple<std::uint64_t, std::uint32_t, std::uint64_t>> reported;
+    {
+        std::lock_guard lock(mutex);
+        if (!reported.insert(std::make_tuple(shader, programCounter, target)).second) return;
+    }
+    std::fprintf(stderr, "[gpu] compute shader 0x%llx: its table call at program counter 0x%x leaves out target 0x%llx of the call table at 0x%llx, which does not link: %s; a lane that calls it records an unlinked-call fault\n", static_cast<unsigned long long>(shader), programCounter,
+        static_cast<unsigned long long>(target), static_cast<unsigned long long>(table), reason.c_str());
+}
+
 std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompiler::RecompileRequest& request, const ShaderRecompiler::TableCall& call, std::vector<std::shared_ptr<const ShaderRecompiler::SrtGuestWords>>& dependencies, bool split = false) {
     constexpr std::uint64_t limitBytes = 64u << 20u;
     constexpr std::size_t splitCallees = 1024u;
@@ -1164,13 +1183,22 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
         }
     }
     std::vector<ShaderRecompiler::TableCallee> callees;
+    std::vector<std::pair<std::uint64_t, std::string>> unlinked;
     for (const auto target : targets) {
         try {
             callees.push_back({target, ReadUserDataCallee(target, call.linkRegister, dependencies, true)});
         } catch (const std::exception& error) {
-            throw std::runtime_error("its target " + hexText(target) + " in the call table at " + hexText(descriptor.Base48()) + ": " + error.what());
+            if (split) throw std::runtime_error("its target " + hexText(target) + " in the call table at " + hexText(descriptor.Base48()) + ": " + error.what());
+            unlinked.emplace_back(target, error.what());
         }
     }
+    if (callees.empty() && !unlinked.empty()) {
+        const auto& [target, reason] = unlinked.front();
+        const auto first = "its target " + hexText(target) + " in the call table at " + hexText(descriptor.Base48()) + ": " + reason;
+        if (unlinked.size() == 1u) throw std::runtime_error(first);
+        throw std::runtime_error("none of the " + std::to_string(unlinked.size()) + " targets in its call table links; " + first);
+    }
+    for (const auto& [target, reason] : unlinked) LeaveOutTableCallee(request.shader.codeAddress, call.programCounter, descriptor.Base48(), target, reason, dependencies);
     return callees;
 }
 
