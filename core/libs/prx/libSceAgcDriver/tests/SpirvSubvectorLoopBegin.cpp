@@ -61,6 +61,7 @@ class BranchConditions {
 public:
     explicit BranchConditions(std::vector<std::uint32_t> module) : words(std::move(module)) {
         require(words.size() >= 5, "the SPIR-V header is missing");
+        std::map<std::uint32_t, std::uint32_t> blockStores;
         for (std::size_t offset = 5; offset < words.size();) {
             const auto count = words[offset] >> spv::WordCountShift;
             require(count != 0 && count <= words.size() - offset, "a SPIR-V instruction is truncated");
@@ -70,6 +71,11 @@ public:
             spv::HasResultAndType(opcode, &result, &type);
             if (result) definitions.emplace(words[offset + (type ? 2 : 1)], offset);
             if (opcode == spv::OpBranchConditional) conditions.push_back(words[offset + 1]);
+            if (opcode == spv::OpLabel || opcode == spv::OpFunctionCall) blockStores.clear();
+            if (opcode == spv::OpStore && count >= 3) blockStores[words[offset + 1]] = words[offset + 2];
+            if (opcode == spv::OpLoad && count >= 4) {
+                if (const auto stored = blockStores.find(words[offset + 3]); stored != blockStores.end()) loaded.emplace(words[offset + 2], stored->second);
+            }
             offset += count;
         }
     }
@@ -84,6 +90,12 @@ private:
     std::vector<std::uint32_t> words;
     std::vector<std::uint32_t> conditions;
     std::map<std::uint32_t, std::size_t> definitions;
+    std::map<std::uint32_t, std::uint32_t> loaded;
+
+    std::uint32_t stored(std::uint32_t id) const {
+        const auto found = loaded.find(id);
+        return found == loaded.end() ? id : found->second;
+    }
 
     std::span<const std::uint32_t> instruction(std::uint32_t id, spv::Op opcode, std::size_t count) const {
         const auto found = definitions.find(id);
@@ -108,8 +120,10 @@ private:
 
     std::optional<std::pair<std::uint32_t, std::uint32_t>> execWord(std::uint32_t id) const {
         const auto extract = instruction(id, spv::OpCompositeExtract, 5);
-        if (extract.empty() || instruction(extract[3], spv::OpGroupNonUniformBallot, 5).empty()) return std::nullopt;
-        return std::pair{extract[3], extract[4]};
+        if (extract.empty()) return std::nullopt;
+        const auto ballot = stored(extract[3]);
+        if (instruction(ballot, spv::OpGroupNonUniformBallot, 5).empty()) return std::nullopt;
+        return std::pair{ballot, extract[4]};
     }
 
     bool execWords(std::uint32_t first, std::uint32_t second) const {
