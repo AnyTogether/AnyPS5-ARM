@@ -87,7 +87,6 @@ macos   guest_posix_spawn               Upstream test, fails on macOS/Rosetta, t
 macos   net_ipv6only                    Upstream test, fails on macOS/Rosetta, tracked (IPV6_V6ONLY errno not mapped).
 macos   guest_raw_resolver              Upstream test, fails on macOS/Rosetta, tracked (numeric canonical name differs).
 macos   guest_dynamic_loader            Upstream test, fails on macOS/Rosetta, tracked.
-macos   guest_host_standard_error       Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_kernel_app_archive_archive  Upstream test, fails on macOS/Rosetta, tracked.
 macos   guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, fails on macOS/Rosetta, tracked (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
 macos   guest_sysmodule(_maps_scan)?    Upstream test, fails on macOS/Rosetta, tracked (aborts now and then, also on retries, since upstream changed it).
