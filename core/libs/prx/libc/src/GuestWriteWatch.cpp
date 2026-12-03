@@ -1300,7 +1300,7 @@ public:
                         if (profiled) _collectStats.hotChanged.fetch_add(1, std::memory_order_relaxed);
                         state |= Written;
                     } else {
-                        if (++heat != 0) return;
+                        if (++heat != 0 || inHostWrite(page)) return;
                         if (!cool(page, state, heat)) return;
                     }
                 }
@@ -1308,8 +1308,7 @@ public:
                 state &= static_cast<std::uint8_t>(~Fresh);
                 if (!runs.empty() && runs.back().second == page) runs.back().second = page + _page;
                 else runs.emplace_back(page, page + _page);
-                for (const auto& [first, last] : _hostWrites)
-                    if (page >= first && page < last) return;
+                if (inHostWrite(page)) return;
                 state &= static_cast<std::uint8_t>(~Written);
                 const bool open = (state & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE) && (state & ReadTrapped) == 0;
                 if (open && _hotPages && ((state & Hot) != 0 || heat >= HotFaults)) {
@@ -1342,7 +1341,7 @@ public:
         if (!_available || end <= begin) return;
         const Lock lock(_lock, SiteHostWrites);
         forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
-            if ((state & Hot) != 0) cool(page, state, heat);
+            if ((state & Hot) != 0 && !inHostWrite(page)) cool(page, state, heat);
         });
     }
 
@@ -1963,6 +1962,10 @@ private:
         return changed;
     }
 
+    bool inHostWrite(std::uintptr_t page) const {
+        return std::any_of(_hostWrites.begin(), _hostWrites.end(), [&](const auto& range) { return page >= range.first && page < range.second; });
+    }
+
     bool snapshot(std::uintptr_t page) {
         return guarded([&] { std::memcpy(_snapshots.at(page).get(), reinterpret_cast<const void*>(page), _page); });
     }
@@ -1974,7 +1977,10 @@ private:
             _snapshots.erase(page);
             return false;
         }
-        ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
+        if (::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask) != 0) {
+            _snapshots.erase(page);
+            return false;
+        }
         state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Hot);
         heat = HotFaults;
         return true;

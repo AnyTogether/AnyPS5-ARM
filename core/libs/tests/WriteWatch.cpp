@@ -378,6 +378,30 @@ void CheckHot() {
     Require(region.Collect() == std::set<std::size_t>({0}), "a guest store restoring the bytes a hot page had before a host store is not reported");
 }
 
+void CheckHostPartialHot() {
+    Region region(3);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(GuestWriteWatchProtect_nid_postfix(region.base + 2 * region.page, region.page, PROT_READ) == 0, "cannot take write access from the last page");
+    Require(region.Collect() == All(3), "a new range is not reported in full");
+    Require(region.Collect().empty(), "an untouched range reports writes");
+    GuestWriteWatchBeginHostWrite_nid_postfix(region.base, region.bytes);
+    Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a partial host write did not open its writable pages");
+    GuestWriteWatchHostWrites_nid_postfix(region.base, 2 * region.page);
+    Require((KernelProtection(region.base) & PROT_WRITE) != 0, "HostWrites protected a page inside an open host write");
+    for (int round = 0; round < 300; ++round) {
+        Require(region.Collect().empty(), "an unchanged page under a partial host write is reported");
+        Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a collection re-armed a page inside an open host write");
+    }
+    region.base[region.page + 5] = 9;
+    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported");
+    GuestWriteWatchEndHostWrite_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported after it ends");
+    for (int round = 0; round < 300; ++round) region.Collect();
+    Require((KernelProtection(region.base) & PROT_WRITE) == 0, "a page opened by a partial host write is never re-armed after it ends");
+    region.base[7] = 3;
+    Require(region.Collect() == std::set<std::size_t>({0}), "a store after a partial host write ends is not reported");
+}
+
 std::uint8_t* g_chainPage = nullptr;
 std::size_t g_chainBytes = 0;
 volatile int g_chainCalls = 0;
@@ -958,7 +982,7 @@ void CheckFaultAhead(bool enabled) {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-fault, read-trap-late or read-trap-fault-bound");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-fault, read-trap-late or read-trap-fault-bound");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -973,6 +997,7 @@ int main(int argc, char** argv) {
         else if (mode == "overlaps") CheckOverlaps();
         else if (mode == "threads") CheckThreads();
         else if (mode == "hot") CheckHot();
+        else if (mode == "host-partial-hot") CheckHostPartialHot();
         else if (mode == "chain") CheckChain();
         else if (mode == "fatal") CheckFatal();
         else if (mode == "raised") CheckRaisedSignals();
