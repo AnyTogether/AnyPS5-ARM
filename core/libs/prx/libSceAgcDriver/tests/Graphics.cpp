@@ -8260,9 +8260,36 @@ void resourceTests() {
         ShaderRecompiler::RecompileResult fragment;
         auto samplers = makeBinding(Role::GuestSamplers, static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::Samplers), 17, std::vector<std::uint32_t>(17u * 4u));
         samplers.kind = Kind::Sampler;
+        samplers.samplerDepthCompare.assign(17, false);
         vertex.bindings.push_back(std::move(samplers));
         expectFailure([&] { AgcDriver::Graphics::ShaderResources resources(limited, vertex, fragment, state.color, 0, 0); }, "shader sampler descriptors exceed per-stage limits: required 17, device limit 16");
         Require(mock.live == 0, "sampler limit rejection leaked Vulkan objects");
+        auto updateAfterBind = limited;
+        updateAfterBind.sampledImageUpdateAfterBind = true;
+        updateAfterBind.limits.maxSamplerAnisotropy = 1.0f;
+        updateAfterBind.limits.maxDescriptorSetSamplers = 80;
+        updateAfterBind.descriptorIndexingLimits.maxPerStageDescriptorUpdateAfterBindSamplers = 32;
+        updateAfterBind.descriptorIndexingLimits.maxDescriptorSetUpdateAfterBindSamplers = 32;
+        updateAfterBind.descriptorIndexingLimits.maxPerStageUpdateAfterBindResources = 128;
+        mock = MockVulkan{};
+        {
+            AgcDriver::Graphics::ShaderResources resources(updateAfterBind, vertex, fragment, state.color, 0, 0);
+            Require(mock.layoutFlags == VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, "samplers above the per-stage limit did not get an update-after-bind layout");
+            Require(mock.poolFlags == VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, "the update-after-bind sampler set did not come from an update-after-bind pool");
+        }
+        Require(mock.live == 0, "update-after-bind samplers leaked Vulkan objects");
+        updateAfterBind.descriptorIndexingLimits.maxPerStageDescriptorUpdateAfterBindSamplers = 16;
+        mock = MockVulkan{};
+        expectFailure([&] { AgcDriver::Graphics::ShaderResources resources(updateAfterBind, vertex, fragment, state.color, 0, 0); }, "shader sampler descriptors exceed per-stage limits: required 17, device limit 16");
+        Require(mock.live == 0, "update-after-bind sampler limit rejection leaked Vulkan objects");
+        updateAfterBind.descriptorIndexingLimits.maxPerStageDescriptorUpdateAfterBindSamplers = 32;
+        auto sixteen = makeBinding(Role::GuestSamplers, static_cast<std::uint32_t>(ShaderRecompiler::RuntimeAbi::Binding::Samplers), 16, std::vector<std::uint32_t>(16u * 4u));
+        sixteen.kind = Kind::Sampler;
+        sixteen.samplerDepthCompare.assign(16, false);
+        vertex.bindings.front() = std::move(sixteen);
+        mock = MockVulkan{};
+        { AgcDriver::Graphics::ShaderResources resources(updateAfterBind, vertex, fragment, state.color, 0, 0); }
+        Require(mock.layoutFlags == 0 && mock.poolFlags == 0, "samplers within the per-stage limit took the update-after-bind path");
     }
     {
         ShaderRecompiler::RecompileResult vertex;

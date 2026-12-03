@@ -3100,11 +3100,13 @@ DescribedSetLayouts DescribeSetLayouts(const Context& context, std::span<const C
     bool updateAfterBind = false;
     bool tablesUpdateAfterBind = false;
     std::uint64_t storageBuffers = 0;
+    std::uint64_t samplers = 0;
     for (const auto& shader : shaders) {
         Require(shader.program != nullptr, "missing compiled shader");
         const VkShaderStageFlags flags = VulkanStage(shader);
         std::uint64_t stageStorageBuffers = 0;
         std::uint64_t stageResources = 0;
+        std::uint64_t stageSamplers = 0;
         for (const auto& binding : shader.program->bindings) {
             const auto set = binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet ? 1 : 0;
             if (binding.role == ShaderRecompiler::DescriptorRole::ImageTable) {
@@ -3128,7 +3130,12 @@ DescribedSetLayouts DescribeSetLayouts(const Context& context, std::span<const C
                 stageStorageBuffers += binding.count;
                 storageBuffers += binding.count;
             }
+            if (type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+                stageSamplers += binding.count;
+                samplers += binding.count;
+            }
             if (stageStorageBuffers > context.limits.maxPerStageDescriptorStorageBuffers || stageResources > context.limits.maxPerStageResources) updateAfterBind = true;
+            if (context.sampledImageUpdateAfterBind && (stageSamplers > context.limits.maxPerStageDescriptorSamplers || samplers > context.limits.maxDescriptorSetSamplers)) updateAfterBind = true;
             descriptions[set].push_back({binding.binding, type, binding.count, flags, nullptr});
             bindingFlags[set].push_back(0);
         }
@@ -6228,7 +6235,11 @@ void ShaderResources::addImageBinding(const ShaderRecompiler::DescriptorBinding&
         Require(plannedSampledImages <= context.limits.maxDescriptorSetSampledImages, "pipeline sampled-image descriptors exceed device limits");
     } else {
         Require(elementWords == 4, "guest sampler descriptor must contain 4 dwords");
-        if (capacity > context.limits.maxPerStageDescriptorSamplers) throw std::runtime_error(DescriptorLimitError("shader sampler descriptors exceed per-stage limits", capacity, context.limits.maxPerStageDescriptorSamplers));
+        if (capacity > context.limits.maxPerStageDescriptorSamplers) {
+            const auto indexedLimit = context.descriptorIndexingLimits.maxPerStageDescriptorUpdateAfterBindSamplers;
+            if (!context.sampledImageUpdateAfterBind || capacity > indexedLimit) throw std::runtime_error(DescriptorLimitError("shader sampler descriptors exceed per-stage limits", capacity, context.sampledImageUpdateAfterBind ? indexedLimit : context.limits.maxPerStageDescriptorSamplers));
+            updateAfterBind = true;
+        }
         Require(binding.samplerDepthCompare.size() == binding.count, "guest sampler binding is missing depth comparison metadata");
         Require(binding.samplerUnnormalized.empty() || binding.samplerUnnormalized.size() == binding.count, "guest sampler binding has unnormalized coordinate metadata of another size");
         for (std::uint32_t element = 0; element < binding.count; ++element) {
@@ -6255,7 +6266,7 @@ void ShaderResources::addImageBinding(const ShaderRecompiler::DescriptorBinding&
             samplerSources.push_back({{words[0], words[1], words[2], words[3]}, compareEnable, unnormalized, integerBorder, false, false, std::nullopt, {}, std::nullopt, tableColor});
             item.imageAllocations.push_back(samplers.size() - 1);
         }
-        Require(samplers.size() <= context.limits.maxDescriptorSetSamplers, "pipeline sampler descriptors exceed device limits");
+        Require(samplers.size() <= SetDescriptorLimit(context, VK_DESCRIPTOR_TYPE_SAMPLER, updateAfterBind), "pipeline sampler descriptors exceed device limits");
     }
 
     bindings.push_back(std::move(item));
