@@ -467,35 +467,12 @@ public:
             throw std::system_error(error, std::system_category(), message);
         }
 #elif defined(__APPLE__)
-        // No memfd on macOS: an anonymous POSIX shared memory object, unlinked right away.
-        static std::atomic<unsigned> sequence {0};
-        char name[32];
-        std::snprintf(name, sizeof(name), "/aps5-dm-%d-%u", static_cast<int>(::getpid()), sequence.fetch_add(1));
-        file = ::shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-        if (file < 0 && errno == EMFILE && RaiseOpenFileLimit()) file = ::shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-        if (file < 0) throw std::system_error(errno, std::generic_category(), "create direct memory backing");
-        ::shm_unlink(name);
-        ::fcntl(file, F_SETFD, FD_CLOEXEC);
-        // The descriptor is the host's alone: move it above the numbers guest sockets and files
-        // use (guest sockets must stay below the descriptor set's 1024). A long game run holds
-        // well over a thousand of these, and below that line they left no number for a socket.
-        if (file < HostOnlyDescriptorFloor) {
-            const int moved = ::fcntl(file, F_DUPFD_CLOEXEC, HostOnlyDescriptorFloor);
-            if (moved < 0 && errno == EINVAL && RaiseOpenFileLimit()) {
-                const int again = ::fcntl(file, F_DUPFD_CLOEXEC, HostOnlyDescriptorFloor);
-                if (again >= 0) {
-                    ::close(file);
-                    file = again;
-                }
-            } else if (moved >= 0) {
-                ::close(file);
-                file = moved;
-            }
-        }
-        if (ftruncate(file, static_cast<off_t>(bytes)) != 0) {
-            const int error = errno;
-            ::close(file);
-            throw std::system_error(error, std::generic_category(), "size direct memory backing");
+        static_cast<void>(start);
+        memory_object_size_t size = bytes;
+        const kern_return_t created = mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_ALL, &entry, MACH_PORT_NULL);
+        if (created != KERN_SUCCESS || size < bytes) {
+            if (created == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), entry);
+            throw std::system_error(ENOMEM, std::generic_category(), std::string("create direct memory backing: ") + mach_error_string(created));
         }
 #else
         file = PhysicalFile();
@@ -527,6 +504,8 @@ public:
         } else if (!GuestArena::GuestArenaForgetReusableSection_nid_no_patch(section) || !SectionPool::Get().Keep(section, bytes)) {
             CloseHandle(section);
         }
+#elif defined(__APPLE__)
+        mach_port_deallocate(mach_task_self(), entry);
 #else
         if (hostWriteView != nullptr) ::munmap(hostWriteView, bytes);
 #endif
@@ -542,6 +521,10 @@ public:
         GuestArena::GuestArenaCommit_nid_postfix(reinterpret_cast<void*>(address), bytes, 0x04, PS5_PAGE_SIZE);
 #elif defined(_WIN32)
         GuestArena::GuestArenaMapDirect_nid_postfix(reinterpret_cast<void*>(address), bytes, section, offset, WinProtFromPosix(protection));
+#elif defined(__APPLE__)
+        auto target = static_cast<mach_vm_address_t>(address);
+        const kern_return_t mapped = mach_vm_map(mach_task_self(), &target, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, offset, FALSE, protection, VM_PROT_ALL, VM_INHERIT_SHARE);
+        if (mapped != KERN_SUCCESS) throw std::system_error(mapped == KERN_INVALID_ARGUMENT ? EINVAL : ENOMEM, std::generic_category(), std::string("map direct memory backing: ") + mach_error_string(mapped));
 #else
         if (::mmap(reinterpret_cast<void*>(address), bytes, protection, MAP_SHARED | MAP_FIXED, file, static_cast<off_t>(fileOffset + offset)) == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map direct memory backing");
 #endif
@@ -552,6 +535,8 @@ private:
 #if defined(__EMSCRIPTEN__)
 #elif defined(_WIN32)
     HANDLE section = nullptr;
+#elif defined(__APPLE__)
+    mach_port_t entry = MACH_PORT_NULL;
 #else
     int file = -1;
     void* hostWriteView = nullptr;
