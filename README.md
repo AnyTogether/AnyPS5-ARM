@@ -1,5 +1,16 @@
 # AnyPS5-ARM
 
+<p>
+<a href="https://github.com/utkuhalis"><img src="https://github.com/utkuhalis.png?size=96" width="48" height="48" alt="utkuhalis" title="utkuhalis" /></a>
+<a href="https://github.com/mugurc"><img src="https://github.com/mugurc.png?size=96" width="48" height="48" alt="mugurc" title="mugurc" /></a>
+<a href="https://github.com/kabonKoda"><img src="https://github.com/kabonKoda.png?size=96" width="48" height="48" alt="kabonKoda" title="kabonKoda" /></a>
+<a href="https://github.com/eyadaldaoud"><img src="https://github.com/eyadaldaoud.png?size=96" width="48" height="48" alt="eyadaldaoud" title="eyadaldaoud" /></a>
+<a href="https://github.com/dag294-alt"><img src="https://github.com/dag294-alt.png?size=96" width="48" height="48" alt="dag294-alt" title="dag294-alt" /></a>
+<a href="https://github.com/QguAr71"><img src="https://github.com/QguAr71.png?size=96" width="48" height="48" alt="QguAr71" title="QguAr71" /></a>
+<a href="https://github.com/yripper"><img src="https://github.com/yripper.png?size=96" width="48" height="48" alt="yripper" title="yripper" /></a>
+<a href="https://github.com/hedibf"><img src="https://github.com/hedibf.png?size=96" width="48" height="48" alt="hedibf" title="hedibf" /></a>
+</p>
+
 **Run PS5 games natively on Apple silicon Macs.**
 
 [Full guide in English and Turkish / Türkçe rehber](docs/user/GUIDE.md)

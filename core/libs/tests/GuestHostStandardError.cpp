@@ -28,13 +28,6 @@ extern FileStream* __stdoutp_nid_postfix;
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-// The host C++ runtime's report of the uncaught host exception the child throws.
-#ifdef __APPLE__
-static constexpr const char* HostTerminateReport = "libc++abi: terminating due to uncaught exception of type std::runtime_error: report kept\n";
-#else
-static constexpr const char* HostTerminateReport = "  what():  report kept\n";
-#endif
-
 static void SkipCrashHandler() {
 #ifdef __linux__
     Require(::prctl(PR_SET_DUMPABLE, 0) == 0);
@@ -110,7 +103,7 @@ int main() {
         const auto terminated = Run(redirect, probe, true);
         Require(WIFSIGNALED(terminated.status) && WTERMSIG(terminated.status) == SIGABRT);
         Require(terminated.host.rfind("host\n", 0) == 0);
-        Require(terminated.host.find(HostTerminateReport) != std::string::npos);
+        Require(terminated.host.find("  what():  report kept\n") != std::string::npos);
         if (redirect == Redirect::Reopen) Require(Contents(probe).find("report kept") == std::string::npos);
     }
     std::filesystem::remove(probe);
