@@ -421,54 +421,6 @@ long double AsinDenominator(long double t) {
     return 1.0L + t * (q[0] + t * (q[1] + t * (q[2] + t * (q[3] + t * q[4]))));
 }
 
-#ifdef __APPLE__
-// FreeBSD lib/msun/src/e_acosf.c. The macOS acosf rounds some results differently (acosf(0.5f) is one ulp low).
-float FreeBsdAcosf(float x) {
-    constexpr float one = 1.0000000000e+00f;
-    constexpr float pi = 3.1415925026e+00f;
-    constexpr float pio2Hi = 1.5707962513e+00f;
-    static volatile float pio2Lo = 7.5497894159e-08f;
-    constexpr float pS0 = 1.6666586697e-01f;
-    constexpr float pS1 = -4.2743422091e-02f;
-    constexpr float pS2 = -8.6563630030e-03f;
-    constexpr float qS1 = -7.0662963390e-01f;
-    const std::int32_t hx = std::bit_cast<std::int32_t>(x);
-    const std::int32_t ix = hx & 0x7fffffff;
-    if (ix >= 0x3f800000) {
-        if (ix == 0x3f800000) {
-            if (hx > 0) return 0.0f;
-            return pi + 2.0f * pio2Lo;
-        }
-        return (x - x) / (x - x);
-    }
-    if (ix < 0x3f000000) {
-        if (ix <= 0x32800000) return pio2Hi + pio2Lo;
-        const float z = x * x;
-        const float p = z * (pS0 + z * (pS1 + z * pS2));
-        const float q = one + z * qS1;
-        const float r = p / q;
-        return pio2Hi - (x - (pio2Lo - x * r));
-    }
-    if (hx < 0) {
-        const float z = (one + x) * 0.5f;
-        const float p = z * (pS0 + z * (pS1 + z * pS2));
-        const float q = one + z * qS1;
-        const float s = std::sqrt(z);
-        const float r = p / q;
-        const float w = r * s - pio2Lo;
-        return pi - 2.0f * (s + w);
-    }
-    const float z = (one - x) * 0.5f;
-    const float s = std::sqrt(z);
-    const float df = std::bit_cast<float>(std::bit_cast<std::int32_t>(s) & static_cast<std::int32_t>(0xfffff000));
-    const float c = (z - df * df) / (s + df);
-    const float p = z * (pS0 + z * (pS1 + z * pS2));
-    const float q = one + z * qS1;
-    const float r = p / q;
-    const float w = r * s + c;
-    return 2.0f * (df + w);
-}
-#endif
 
 template<typename T>
 bool NanWithoutException(T value) {
@@ -645,9 +597,6 @@ float APS5_VABI asinf_nid_postfix(float x) {
     return hx > 0 ? result : -result;
 }
 float APS5_VABI acosf_nid_postfix(float x) {
-#ifdef __APPLE__
-    return FreeBsdAcosf(x);
-#else
     if (std::isnan(x)) {
         _Feraise_nid_postfix(0x01);
         return std::bit_cast<float>(std::bit_cast<std::uint32_t>(x) | 0x00400000u);
@@ -673,7 +622,6 @@ float APS5_VABI acosf_nid_postfix(float x) {
     const float high = std::bit_cast<float>(std::bit_cast<std::uint32_t>(s) & 0xfffff000u);
     const float correction = (z - high * high) / (s + high);
     return 2.0f * (high + (AcosfRational(z) * s + correction));
-#endif
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_hypotf.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_hypotf.c */
 /*
