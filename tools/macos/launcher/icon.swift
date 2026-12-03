@@ -41,13 +41,13 @@ let triangle = CGMutablePath()
 let radius: CGFloat = 120
 let points = (0..<3).map { index -> CGPoint in
     let angle = CGFloat(index) * 2 * .pi / 3
-    return CGPoint(x: center.x + 18 + cos(angle) * radius * 1.15, y: center.y + sin(angle) * radius * 1.15)
+    return CGPoint(x: center.x + 9 + cos(angle) * radius * 1.15, y: center.y + sin(angle) * radius * 1.15)
 }
 triangle.move(to: CGPoint(x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2))
 for index in 0..<3 {
     let corner = points[(index + 1) % 3]
     let next = points[(index + 2) % 3]
-    triangle.addArc(tangent1End: corner, tangent2End: CGPoint(x: (corner.x + next.x) / 2, y: (corner.y + next.y) / 2), radius: 34)
+    triangle.addArc(tangent1End: corner, tangent2End: CGPoint(x: (corner.x + next.x) / 2, y: (corner.y + next.y) / 2), radius: 13)
 }
 triangle.closeSubpath()
 context.addPath(triangle)
