@@ -121,7 +121,7 @@ Float16ConversionProbeResult ProbeFloat16Conversions(VulkanDevice& device, const
         for (std::uint32_t lane = 0; lane < Halves; ++lane) halves[lane] = lane | ((lane ^ 0xa5a5u) << 16u);
         Compare(result.widen, device, target, true, false, WidenCode, halves);
     }
-    if (Supported(target, spv::CapabilityFloat16) && Supported(target, spv::CapabilityRoundingModeRTE) && Supported(target, spv::CapabilityDenormPreserve)) {
+    if (Supported(target, spv::CapabilityFloat16) && Supported(target, spv::CapabilityRoundingModeRTE) && (Supported(target, spv::CapabilityDenormPreserve) || target.fusedExactArithmetic)) {
         result.narrow.probed = true;
         const bool widen = result.widen.probed && result.widen.mismatches == 0u;
         const auto singles = Float16NarrowProbeInputs();

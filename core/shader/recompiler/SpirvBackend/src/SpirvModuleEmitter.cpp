@@ -2012,7 +2012,7 @@ std::uint32_t EmitTrigCycleF32(SpirvEmitterState& state, std::uint32_t src, bool
 }
 
 void EmitF16DenormPreserve(SpirvEmitterState& state) {
-    if (state.f16DenormPreserveEmitted) return;
+    if (state.f16DenormPreserveEmitted || state.fusedExactArithmetic) return;
     state.module.EmitCapability(spv::CapabilityDenormPreserve);
     state.module.AddExecutionMode(state.mainFunc, spv::ExecutionModeDenormPreserve, 16u);
     state.f16DenormPreserveEmitted = true;

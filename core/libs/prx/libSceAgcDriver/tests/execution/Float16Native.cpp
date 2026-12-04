@@ -169,7 +169,7 @@ int main() {
         const auto supports = [&](spv::Capability capability) {
             return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end();
         };
-        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || !supports(spv::CapabilityDenormPreserve)) {
+        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || (!supports(spv::CapabilityDenormPreserve) && !target.fusedExactArithmetic)) {
             std::puts("f16 native: skipped, the device has no native f16 with RTE rounding and kept denormals");
             return VulkanTestSkipped;
         }
@@ -213,8 +213,8 @@ int main() {
             const auto emulated = compile(emulatedTarget, mode);
             const F16x2Math nativeMath = FindF16x2Math(native.spirv.Words());
             const F16x2Math emulatedMath = FindF16x2Math(emulated.spirv.Words());
-            Require(nativeMath.add == mode.native && nativeMath.mul == mode.native, std::string("f16 native: ") + mode.name + (mode.native ? " does not use" : " uses") + " f16vec2 add and mul");
-            Require(!nativeMath.fma, std::string("f16 native: ") + mode.name + " uses an f16vec2 Fma, which Vulkan does not require to be fused");
+            Require(nativeMath.add == mode.native && nativeMath.mul == (mode.native && !target.fusedExactArithmetic), std::string("f16 native: ") + mode.name + (mode.native ? " does not use" : " uses") + " f16vec2 add and mul");
+            Require(nativeMath.fma == (mode.native && target.fusedExactArithmetic), std::string("f16 native: ") + mode.name + (nativeMath.fma ? " uses an f16vec2 Fma, which Vulkan does not require to be fused" : " does not use a fused f16vec2 Fma"));
             Require(nativeMath.fusedFma == (fused && mode.native), std::string("f16 native: ") + mode.name + (fused && mode.native ? " does not use" : " uses") + " OpFmaKHR for the fma forms");
             Require(!emulatedMath.add && !emulatedMath.mul && !emulatedMath.fma && !emulatedMath.fusedFma, std::string("f16 native: ") + mode.name + " uses f16vec2 math without Float16");
             for (std::uint32_t batch = 0; batch < Batches; ++batch) {
