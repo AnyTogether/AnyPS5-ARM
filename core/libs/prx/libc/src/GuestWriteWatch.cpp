@@ -1420,10 +1420,19 @@ public:
         begin = pageStart(begin);
         end = pageEnd(end);
         if (end <= begin) return true;
-        const Lock lock(_lock, SiteTraps);
-        if (trapCovers(begin, end) || resolvingCovers(begin, end, Owner::Any)) return false;
-        _hostWrites.emplace_back(begin, end);
-        return true;
+        std::vector<std::uintptr_t> trapped;
+        {
+            const Lock lock(_lock, SiteTraps);
+            if (!trapCovers(begin, end) && !resolvingCovers(begin, end, Owner::Any)) {
+                _hostWrites.emplace_back(begin, end);
+                return true;
+            }
+            for (const auto& [first, last] : _traps)
+                if (first < end && begin < last) trapped.push_back(pageStart(std::max(first, begin)));
+        }
+        for (const auto page : trapped)
+            if (!resolveDetached(page)) break;
+        return false;
     }
 
     void OpenImport(std::uintptr_t begin, std::uintptr_t end) {
@@ -1531,6 +1540,7 @@ private:
     static constexpr std::uintptr_t FaultAheadBlock = 65536;
     static constexpr std::uint8_t ReadTrapped = 0x80;
     static constexpr std::size_t ResolveSlots = 32;
+    static constexpr std::size_t DetachedSlots = ResolveSlots / 2;
     static constexpr std::size_t ResolvingCapacity = 4096;
     static constexpr std::size_t RetrySlots = 64;
     static constexpr unsigned UntrappedRetries = 16;
@@ -1542,6 +1552,7 @@ private:
     struct Slot {
         std::atomic<unsigned> state{Free};
         std::uintptr_t page = 0;
+        bool detached = false;
         semaphore_t done = MACH_PORT_NULL;
     };
 
@@ -1755,6 +1766,21 @@ private:
         return true;
     }
 
+    bool resolveDetached(std::uintptr_t page) {
+        if (!_resolverRunning.load(std::memory_order_acquire)) return false;
+        for (std::size_t index = 0; index < DetachedSlots; ++index) {
+            auto& slot = _slots[index];
+            unsigned expected = Free;
+            if (!slot.state.compare_exchange_strong(expected, Claimed, std::memory_order_acq_rel)) continue;
+            slot.page = page;
+            slot.detached = true;
+            slot.state.store(Queued, std::memory_order_release);
+            semaphore_signal(_wake);
+            return true;
+        }
+        return false;
+    }
+
     void startResolver() {
         _resolving.reserve(ResolvingCapacity);
         _deferred.reserve(ResolvingCapacity);
@@ -1785,6 +1811,11 @@ private:
                 {
                     const Lock lock(_lock, SiteResolve);
                     untrap(page, page + _page);
+                }
+                if (slot.detached) {
+                    slot.detached = false;
+                    slot.state.store(Free, std::memory_order_release);
+                    continue;
                 }
                 slot.state.store(Done, std::memory_order_release);
                 semaphore_signal(slot.done);

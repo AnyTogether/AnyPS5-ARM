@@ -711,7 +711,14 @@ void CheckReadTrapUntrapped() {
 
     std::unique_lock gate(holderLock);
     Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page), "an untrapped access was granted over a trapped page");
-    Require(TakeTrapCalls().empty() && PageProtection(region.base + region.page) == PROT_NONE, "a refused untrapped access resolved the trap");
+    for (;;) {
+        {
+            const std::lock_guard lock(Traps().mutex);
+            if (!Traps().calls.empty()) break;
+        }
+        std::this_thread::yield();
+    }
+    Require(TakeTrapCalls().size() == 1 && PageProtection(region.base + region.page) == PROT_NONE, "a refused untrapped access did not queue the trap's resolution");
     Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page), "an untrapped access was refused over pages no trap covers");
     Require(!GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page under an untrapped access was trapped");
     GuestWriteWatchBeginHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
@@ -722,24 +729,16 @@ void CheckReadTrapUntrapped() {
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");
     GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), region.page);
 
-    std::uint8_t seen = 0;
-    std::thread reader([&] { seen = *reinterpret_cast<const volatile std::uint8_t*>(region.base + region.page); });
-    for (;;) {
-        {
-            const std::lock_guard lock(Traps().mutex);
-            if (!Traps().calls.empty()) break;
-        }
-        std::this_thread::yield();
-    }
-    const bool grantedWhileResolving = GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page);
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page), "an untrapped access was granted over a trap being resolved");
     gate.unlock();
-    reader.join();
-    Require(!grantedWhileResolving, "an untrapped access was granted over a trap another thread is resolving");
-    Require(seen == 0x3c && TakeTrapCalls().size() == 1, "the trap was not resolved exactly once");
-    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page), "an untrapped access was refused after the trap was resolved");
+    while (!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page)) std::this_thread::yield();
+    Require(region.base[region.page] == 0x3c && TakeTrapCalls().empty(), "the trap was not resolved exactly once");
     GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base, 2 * region.page);
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(0), region.page), "a page was not trapped after its untrapped access ended");
-    GuestWriteWatchReleaseReads_nid_postfix(region.Address(0), region.page);
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, region.page), "an untrapped access was granted over a trapped page");
+    while (!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, region.page)) std::this_thread::yield();
+    Require(region.base[0] == 0x3c && TakeTrapCalls().size() == 1, "a refused untrapped access was granted before its trap was resolved");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base, region.page);
     ::alarm(0);
 }
 
