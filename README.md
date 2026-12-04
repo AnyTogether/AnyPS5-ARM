@@ -8,7 +8,7 @@
 <a href="https://github.com/dag294-alt"><img src="https://github.com/dag294-alt.png?size=96" width="48" height="48" alt="dag294-alt" title="dag294-alt" /></a>
 <a href="https://github.com/QguAr71"><img src="https://github.com/QguAr71.png?size=96" width="48" height="48" alt="QguAr71" title="QguAr71" /></a>
 <a href="https://github.com/yripper"><img src="https://github.com/yripper.png?size=96" width="48" height="48" alt="yripper" title="yripper" /></a>
-<a href="https://github.com/hedibf"><img src="https://github.com/hedibf.png?size=96" width="48" height="48" alt="hedibf" title="hedibf" /></a>
+<a href="https://github.com/hedibravofox"><img src="https://github.com/hedibravofox.png?size=96" width="48" height="48" alt="hedibravofox" title="hedibravofox" /></a>
 </p>
 
 **Run PS5 games natively on Apple silicon Macs.**
