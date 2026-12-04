@@ -149,7 +149,7 @@ int main() {
         const auto supports = [&](spv::Capability capability) {
             return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end();
         };
-        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || !supports(spv::CapabilityDenormPreserve)) {
+        if (!supports(spv::CapabilityFloat16) || !supports(spv::CapabilityRoundingModeRTE) || (!supports(spv::CapabilityDenormPreserve) && !target.fusedExactArithmetic)) {
             std::puts("packed f16 native: skipped, the device has no native f16 with RTE rounding and kept denormals");
             return VulkanTestSkipped;
         }
@@ -197,8 +197,8 @@ int main() {
             const F16x2Math nativeMath = FindF16x2Math(native.spirv.Words());
             const F16x2Math unfusedMath = FindF16x2Math(unfused.spirv.Words());
             const F16x2Math emulatedMath = FindF16x2Math(emulated.spirv.Words());
-            Require(nativeMath.add && nativeMath.mul && unfusedMath.add && unfusedMath.mul, std::string("packed f16 native: ") + mode.name + " does not use f16vec2 add and mul");
-            Require(!nativeMath.fma && !unfusedMath.fma, std::string("packed f16 native: ") + mode.name + " uses an f16vec2 Fma, which Vulkan does not require to be fused");
+            Require(nativeMath.add && unfusedMath.add && nativeMath.mul != target.fusedExactArithmetic && unfusedMath.mul != target.fusedExactArithmetic, std::string("packed f16 native: ") + mode.name + " does not use f16vec2 add and mul");
+            Require(nativeMath.fma == target.fusedExactArithmetic && unfusedMath.fma == target.fusedExactArithmetic, std::string("packed f16 native: ") + mode.name + (target.fusedExactArithmetic ? " does not use a fused f16vec2 Fma" : " uses an f16vec2 Fma, which Vulkan does not require to be fused"));
             Require(nativeMath.fusedFma == fused, std::string("packed f16 native: ") + mode.name + (fused ? " does not use OpFmaKHR on f16vec2 with FMAKHR" : " uses OpFmaKHR without FMAKHR"));
             Require(!unfusedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses OpFmaKHR without FMAKHR");
             Require(!emulatedMath.add && !emulatedMath.mul && !emulatedMath.fma && !emulatedMath.fusedFma, std::string("packed f16 native: ") + mode.name + " uses f16vec2 math without Float16");

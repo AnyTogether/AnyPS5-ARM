@@ -2295,13 +2295,12 @@ static bool NativeF16Rte(const SpirvEmitterState& state) {
     const auto supported = [&](spv::Capability capability) {
         return std::find(state.supportedCapabilities.begin(), state.supportedCapabilities.end(), static_cast<std::uint32_t>(capability)) != state.supportedCapabilities.end();
     };
-    return supported(spv::CapabilityFloat16) && supported(spv::CapabilityRoundingModeRTE) && supported(spv::CapabilityDenormPreserve);
+    return supported(spv::CapabilityFloat16) && supported(spv::CapabilityRoundingModeRTE) && (supported(spv::CapabilityDenormPreserve) || state.fusedExactArithmetic);
 }
 
 static void EmitNativeF16Modes(SpirvEmitterState& state) {
     state.module.EmitCapability(spv::CapabilityFloat16);
     state.module.EmitCapability(spv::CapabilityRoundingModeRTE);
-    state.module.EmitCapability(spv::CapabilityDenormPreserve);
     if (!state.nativeF16ModesEmitted) {
         state.module.AddExecutionMode(state.mainFunc, spv::ExecutionModeRoundingModeRTE, 16u);
         EmitF16DenormPreserve(state);
@@ -2343,7 +2342,9 @@ std::uint32_t EmitFPAdd16x2(SpirvEmitterState& state, std::uint32_t arg0, std::u
 
 std::uint32_t EmitFPMul16x2(SpirvEmitterState& state, std::uint32_t arg0, std::uint32_t arg1) {
     const auto f16x2 = TypeF16x2(state);
-    const auto product = Binary(state, spv::OpFMul, f16x2, Unary(state, spv::OpBitcast, f16x2, arg0), Unary(state, spv::OpBitcast, f16x2, arg1));
+    const auto lhs = Unary(state, spv::OpBitcast, f16x2, arg0);
+    const auto rhs = Unary(state, spv::OpBitcast, f16x2, arg1);
+    const auto product = state.fusedExactArithmetic ? EmitExt(state, f16x2, GLSLstd450Fma, {lhs, rhs, Unary(state, spv::OpBitcast, f16x2, ConstantU32(state, 0x80008000u))}) : Binary(state, spv::OpFMul, f16x2, lhs, rhs);
     return Unary(state, spv::OpBitcast, TypeU32(state), Exact(state, product));
 }
 
