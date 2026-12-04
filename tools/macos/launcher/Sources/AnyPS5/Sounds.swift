@@ -24,7 +24,6 @@ final class Sounds {
     private let players: [AVAudioPlayerNode]
     private var next = 0
     private var buffers: [Cue: AVAudioPCMBuffer] = [:]
-    private var started = false
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
 
     private init() {
@@ -44,9 +43,12 @@ final class Sounds {
         Feel.shared.sound(cue)
         if cue != .hover { lastCue = ProcessInfo.processInfo.systemUptime }
         guard enabled, let buffer = buffers[cue] else { return }
-        if !started {
+        // The engine stops itself when the output changes (another device, sleep and wake), and a
+        // player asked to play on a stopped engine raises an Objective-C exception ("player did not
+        // see an IO cycle") that ends the app. So it is started whenever it is not running, as
+        // ThemeMusic does, not only the first time.
+        if !engine.isRunning {
             do { try engine.start() } catch { return }
-            started = true
         }
         let player = players[next]
         next = (next + 1) % players.count
