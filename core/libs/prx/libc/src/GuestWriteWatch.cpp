@@ -1415,6 +1415,17 @@ public:
         if (found != _hostWrites.end()) _hostWrites.erase(found);
     }
 
+    bool BeginUntrapped(std::uintptr_t begin, std::uintptr_t end) {
+        if (!_available || end <= begin) return true;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin) return true;
+        const Lock lock(_lock, SiteTraps);
+        if (trapCovers(begin, end) || resolvingCovers(begin, end, Owner::Any)) return false;
+        _hostWrites.emplace_back(begin, end);
+        return true;
+    }
+
     void OpenImport(std::uintptr_t begin, std::uintptr_t end) {
         begin = pageStart(begin);
         end = pageEnd(end);
@@ -2940,7 +2951,10 @@ std::uint64_t GuestWriteWatchReadTrapGeneration_nid_postfix() {
 }
 
 bool GuestWriteWatchBeginUntrappedAccess_nid_postfix(const void* pointer, std::size_t bytes) {
-#if defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
+#if defined(__APPLE__)
+    const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
+    return bytes == 0 || begin + bytes < begin || Watch::Get().BeginUntrapped(begin, begin + bytes);
+#elif defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
     const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
     return bytes == 0 || begin + bytes < begin || ReadTraps::Get().BeginUntrapped(begin, begin + bytes);
 #else
@@ -2951,7 +2965,10 @@ bool GuestWriteWatchBeginUntrappedAccess_nid_postfix(const void* pointer, std::s
 }
 
 void GuestWriteWatchEndUntrappedAccess_nid_postfix(const void* pointer, std::size_t bytes) {
-#if defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
+#if defined(__APPLE__)
+    const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
+    if (bytes != 0 && begin + bytes > begin) Watch::Get().EndHostWrite(begin, begin + bytes);
+#elif defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
     const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
     if (bytes != 0 && begin + bytes > begin) ReadTraps::Get().EndHostWrite(begin, begin + bytes);
 #else

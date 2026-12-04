@@ -700,6 +700,49 @@ void CheckReadTrapHolder() {
     ::alarm(0);
 }
 
+void CheckReadTrapUntrapped() {
+    ::alarm(20);
+    Region region(4);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    static_cast<void>(region.Collect());
+    Require(GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveHeldTrap), "cannot set the read trap resolver");
+    Traps().fill = 0x3c;
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(1), region.page), "cannot set a read trap");
+
+    std::unique_lock gate(holderLock);
+    Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page), "an untrapped access was granted over a trapped page");
+    Require(TakeTrapCalls().empty() && PageProtection(region.base + region.page) == PROT_NONE, "a refused untrapped access resolved the trap");
+    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page), "an untrapped access was refused over pages no trap covers");
+    Require(!GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page under an untrapped access was trapped");
+    GuestWriteWatchBeginHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    region.base[3 * region.page] = 0x11;
+    GuestWriteWatchEndHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    Require(TakeTrapCalls().empty(), "a host write under an untrapped access ran the resolver");
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), region.page);
+
+    std::uint8_t seen = 0;
+    std::thread reader([&] { seen = *reinterpret_cast<const volatile std::uint8_t*>(region.base + region.page); });
+    for (;;) {
+        {
+            const std::lock_guard lock(Traps().mutex);
+            if (!Traps().calls.empty()) break;
+        }
+        std::this_thread::yield();
+    }
+    const bool grantedWhileResolving = GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page);
+    gate.unlock();
+    reader.join();
+    Require(!grantedWhileResolving, "an untrapped access was granted over a trap another thread is resolving");
+    Require(seen == 0x3c && TakeTrapCalls().size() == 1, "the trap was not resolved exactly once");
+    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page), "an untrapped access was refused after the trap was resolved");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base, 2 * region.page);
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(0), region.page), "a page was not trapped after its untrapped access ended");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(0), region.page);
+    ::alarm(0);
+}
+
 void CheckReadTrapThreads() {
     ::alarm(20);
     constexpr std::size_t Threads = 4;
@@ -982,7 +1025,7 @@ void CheckFaultAhead(bool enabled) {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-fault, read-trap-late or read-trap-fault-bound");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late or read-trap-fault-bound");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1006,6 +1049,7 @@ int main(int argc, char** argv) {
         else if (mode == "read-trap") CheckReadTrap();
         else if (mode == "read-trap-threads") CheckReadTrapThreads();
         else if (mode == "read-trap-holder") CheckReadTrapHolder();
+        else if (mode == "read-trap-untrapped") CheckReadTrapUntrapped();
         else if (mode == "read-trap-fault") CheckReadTrapFaults();
         else if (mode == "read-trap-late") CheckReadTrapLateFaults();
         else if (mode == "read-trap-fault-bound") CheckReadTrapFaultBound();
