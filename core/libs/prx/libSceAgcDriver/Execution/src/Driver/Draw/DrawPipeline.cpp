@@ -181,19 +181,18 @@ DrawFinisher::PendingBlockCounts DrawFinisher::PendingBlockTotals() {
 
 void DrawFinisher::countPendingWrites(Pending& held) {
     held.countedUnknown = held.unknown;
-    held.countedWrites.clear();
+    held.counted = !held.unknown;
     if (held.unknown) {
         ++pendingUnknownJobs;
         return;
     }
-    held.countedWrites = held.writes;
-    for (const auto& range : held.countedWrites) {
+    for (const auto& range : held.writes) {
         if (range.second <= range.first) continue;
         if (pendingWriteWide(range)) {
             ++pendingWideRanges;
             continue;
         }
-        for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) ++pendingWriteBlocks[block];
+        for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) ++pendingWriteBlocks[block % PendingWriteSlots];
     }
 }
 
@@ -203,18 +202,16 @@ void DrawFinisher::uncountPendingWrites(Pending& held) {
         held.countedUnknown = false;
         return;
     }
-    for (const auto& range : held.countedWrites) {
+    if (!held.counted) return;
+    for (const auto& range : held.writes) {
         if (range.second <= range.first) continue;
         if (pendingWriteWide(range)) {
             --pendingWideRanges;
             continue;
         }
-        for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) {
-            const auto found = pendingWriteBlocks.find(block);
-            if (found != pendingWriteBlocks.end() && --found->second == 0u) pendingWriteBlocks.erase(found);
-        }
+        for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) --pendingWriteBlocks[block % PendingWriteSlots];
     }
-    held.countedWrites.clear();
+    held.counted = false;
 }
 
 bool DrawFinisher::pendingBlocksClear(std::span<const Range> ranges) const {
@@ -223,7 +220,7 @@ bool DrawFinisher::pendingBlocksClear(std::span<const Range> ranges) const {
         if (range.second <= range.first) continue;
         if (pendingWriteWide(range)) return false;
         for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) {
-            if (pendingWriteBlocks.contains(block)) return false;
+            if (pendingWriteBlocks[block % PendingWriteSlots] != 0u) return false;
         }
     }
     return true;

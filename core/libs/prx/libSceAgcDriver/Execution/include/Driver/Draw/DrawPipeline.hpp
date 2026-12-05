@@ -14,7 +14,6 @@
 #include <optional>
 #include <thread>
 #include <span>
-#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -163,7 +162,7 @@ public:
         std::uint64_t labelAddress = 0;
         std::vector<std::byte> labelBytes;
         bool countedUnknown = false;
-        std::vector<Range> countedWrites;
+        bool counted = false;
     };
     struct PendingBlockCounts {
         std::uint64_t answered = 0, verified = 0;
@@ -203,7 +202,8 @@ private:
     void countPendingWrites(Pending& held);
     void uncountPendingWrites(Pending& held);
     bool pendingBlocksClear(std::span<const Range> ranges) const;
-    std::unordered_map<std::uint64_t, std::uint32_t> pendingWriteBlocks;
+    static constexpr std::size_t PendingWriteSlots = 4096;
+    std::array<std::uint32_t, PendingWriteSlots> pendingWriteBlocks{};
     std::size_t pendingUnknownJobs = 0;
     std::size_t pendingWideRanges = 0;
     std::vector<Job> ran;
