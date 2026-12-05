@@ -28,7 +28,7 @@ jobs:
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -43,7 +43,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build-mac/externals
           key: ffmpeg-macos-${{ steps.ffmpeg.outputs.commit }}
@@ -57,7 +57,7 @@ jobs:
       - name: Check the oldest macOS the relinker and the libraries load on
         run: python3 tools/macos/minimum_macos.py build-mac/core/relinker/relinker build-mac/core/libs/libs
       - name: Upload the relinker and the patched libraries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: macos-relinker-libs
           path: |

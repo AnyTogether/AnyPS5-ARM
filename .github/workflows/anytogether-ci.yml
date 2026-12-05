@@ -43,7 +43,7 @@ jobs:
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
       # what changed; no file contents are needed.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
           filter: blob:none
@@ -81,7 +81,7 @@ jobs:
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -98,7 +98,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build/externals
           key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
@@ -133,7 +133,7 @@ jobs:
     steps:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -151,7 +151,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build/externals
           key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
@@ -186,7 +186,7 @@ jobs:
       - name: Check that every skip is a device limitation
         if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
         run: python3 tools/check_skips.py build/ctest.xml
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: ctest-linux
@@ -210,7 +210,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -223,7 +223,7 @@ jobs:
           done
           echo "::error::No CA bundle found in Git for Windows"; exit 1
       - id: toolchain
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: C:\winlibs
           key: ${{ env.WINLIBS_ZIP }}
@@ -239,7 +239,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build/externals
           key: ffmpeg-windows-${{ steps.ffmpeg.outputs.commit }}
@@ -266,7 +266,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
         shell: cmd
         run: python tools/check_skips.py build/ctest.xml --job windows
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: ctest-windows
@@ -285,7 +285,7 @@ jobs:
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -301,7 +301,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build/externals
           key: ffmpeg-macos-${{ steps.ffmpeg.outputs.commit }}
@@ -327,7 +327,7 @@ jobs:
       # keeps failing still fails.
       - name: Run the tests
         run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: ctest-macos
@@ -349,7 +349,7 @@ jobs:
       run:
         working-directory: tools/macos/launcher
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       # The newest Xcode on the runner (its SDK has Liquid Glass; the launcher must also build with Xcode 26's Swift 6.3).
@@ -359,7 +359,7 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           swift --version
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: tools/macos/launcher/.build
           key: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-${{ github.sha }}
@@ -382,7 +382,7 @@ jobs:
         env:
           # Where the tests keep the screens they draw (FirstStartTests).
           ANYPS5_TEST_SHOTS: ${{ runner.temp }}/launcher-shots
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: launcher-test-screens
@@ -402,10 +402,10 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
@@ -428,19 +428,19 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5.7.0
         with:
           distribution: temurin
           java-version: 17
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.gradle/caches
@@ -450,7 +450,7 @@ jobs:
       # The release build type, signed with the generated debug key (no secrets on pull requests).
       # Once more if it fails: the first build downloads the NDK, and a broken download fails it.
       - run: flutter build apk --release || flutter build apk --release
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: anyps5-remote-apk
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
@@ -466,15 +466,15 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2.23.0
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: mobile/ios/Pods
           key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/pubspec.lock') }}
