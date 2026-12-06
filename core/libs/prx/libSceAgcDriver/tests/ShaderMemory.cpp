@@ -13184,7 +13184,8 @@ void verifyPixelQuadPermReads() {
     const auto uniformLanes = broadcastLanes(compile(uniformQuadPerm, true));
     require(uniformLanes.size() * 4u == swapLanes.size() && std::ranges::all_of(uniformLanes, [](std::uint32_t lane) { return lane == 1u; }), "a quad_perm whose four lanes read lane 1 did not read it with one broadcast per read");
     for (const auto code : {std::span<const std::uint32_t>(quadPerm), std::span<const std::uint32_t>(quadPermRowMask)}) {
-        const auto& words = compile(code, true).spirv.Words();
+        const auto result = compile(code, true);
+        const auto words = result.spirv.Words();
         std::set<std::uint32_t> broadcasts;
         const std::set<spv::Op> carriers{spv::OpBitwiseAnd, spv::OpBitwiseOr, spv::OpBitwiseXor, spv::OpIEqual, spv::OpINotEqual, spv::OpBitcast, spv::OpLogicalAnd, spv::OpLogicalOr, spv::OpLogicalNot, spv::OpSelect};
         for (std::size_t cursor = 5; cursor < words.size();) {
