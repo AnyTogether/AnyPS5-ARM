@@ -330,6 +330,22 @@ void DefineInputs(SpirvEmitterState& state) {
         default:
             break;
         }
+        if (input.kind == StageInputKind::Parameter && state.program.Resources().stage == IrShaderStage::Pixel && !input.perVertex) {
+            const auto loc = PixelParameterLocation(state, input.location);
+            const auto flat = PixelParameterIsFlat(state, input.location);
+            const auto linear = !flat && PixelParameterIsLinear(state, input.location);
+            for (const auto& prev : state.inputs) {
+                if (&prev == &input) break;
+                if (prev.kind == StageInputKind::Parameter && !prev.perVertex && prev.variableId != 0u &&
+                    PixelParameterLocation(state, prev.location) == loc &&
+                    PixelParameterIsFlat(state, prev.location) == flat &&
+                    (!flat && PixelParameterIsLinear(state, prev.location)) == linear) {
+                    input.variableId = prev.variableId;
+                    break;
+                }
+            }
+            if (input.variableId != 0u) continue;
+        }
         input.variableId = DefineInterfaceVariable(state, type, spv::StorageClassInput, input.debugName.c_str());
         if (input.kind == StageInputKind::Layer || input.kind == StageInputKind::SampleId || input.kind == StageInputKind::SampleMask) {
             state.module.AddAnnotation(spv::OpDecorate, input.variableId, spv::DecorationFlat);

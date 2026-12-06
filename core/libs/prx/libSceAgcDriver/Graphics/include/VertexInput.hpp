@@ -508,30 +508,43 @@ inline std::optional<DrawIndexBounds> DrawIndexRange(std::span<const std::byte> 
     return indexSize == 2 ? DrawIndexBoundsOf<std::uint16_t>(indices, skipRestart) : DrawIndexBoundsOf<std::uint32_t>(indices, skipRestart);
 }
 
-inline std::uint32_t CompactListRestart(std::span<std::byte> indices, std::uint32_t indexSize, std::uint32_t primitiveSize) {
-    Require(indexSize == 2 || indexSize == 4, "unsupported index size");
-    Require(primitiveSize != 0, "invalid list primitive size");
-    const auto restartIndex = indexSize == 2 ? 0xffffu : 0xffffffffu;
-    std::size_t written = 0;
-    std::size_t primitiveStart = 0;
-    for (std::size_t offset = 0; offset + indexSize <= indices.size(); offset += indexSize) {
-        std::uint32_t index = 0;
-        if (indexSize == 2) {
-            std::uint16_t value = 0;
-            std::memcpy(&value, indices.data() + offset, sizeof(value));
-            index = value;
-        } else {
-            std::memcpy(&index, indices.data() + offset, sizeof(index));
+template <typename TIndex>
+inline std::uint32_t CompactListRestartOf(std::span<std::byte> indices, std::uint32_t primitiveSize) {
+    constexpr auto restartIndex = std::numeric_limits<TIndex>::max();
+    const std::size_t count = indices.size() / sizeof(TIndex);
+    auto* data = indices.data();
+    std::size_t firstRestart = count;
+    for (std::size_t i = 0; i < count; ++i) {
+        TIndex index;
+        std::memcpy(&index, data + i * sizeof(TIndex), sizeof(TIndex));
+        if (index == restartIndex) {
+            firstRestart = i;
+            break;
         }
+    }
+    if (firstRestart == count) {
+        return static_cast<std::uint32_t>((count / primitiveSize) * primitiveSize);
+    }
+    std::size_t primitiveStart = (firstRestart / primitiveSize) * primitiveSize;
+    std::size_t written = primitiveStart;
+    for (std::size_t i = firstRestart + 1; i < count; ++i) {
+        TIndex index;
+        std::memcpy(&index, data + i * sizeof(TIndex), sizeof(TIndex));
         if (index == restartIndex) {
             written = primitiveStart;
             continue;
         }
-        std::memmove(indices.data() + written * indexSize, indices.data() + offset, indexSize);
+        if (written != i) std::memcpy(data + written * sizeof(TIndex), &index, sizeof(TIndex));
         ++written;
         if (written - primitiveStart == primitiveSize) primitiveStart = written;
     }
     return static_cast<std::uint32_t>(primitiveStart);
+}
+
+inline std::uint32_t CompactListRestart(std::span<std::byte> indices, std::uint32_t indexSize, std::uint32_t primitiveSize) {
+    Require(indexSize == 2 || indexSize == 4, "unsupported index size");
+    Require(primitiveSize != 0, "invalid list primitive size");
+    return indexSize == 2 ? CompactListRestartOf<std::uint16_t>(indices, primitiveSize) : CompactListRestartOf<std::uint32_t>(indices, primitiveSize);
 }
 
 inline std::vector<std::uint32_t> MeshRestartTable(std::span<const std::byte> indices, std::uint32_t indexSize) {

@@ -2,7 +2,9 @@
 #include "Recompiler.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <cstdio>
 #include <stdexcept>
 
 namespace ShaderRecompiler {
@@ -74,9 +76,13 @@ void TranslationContext::vInterpP2F32(const RdnaInstruction& inst) {
         };
         const auto bit = 1u << inst.source1.value;
         if (readsPair(PixelInput::LinearSample) || readsPair(PixelInput::LinearCenter) || readsPair(PixelInput::LinearCentroid)) {
-            program.Metadata().pixelLinearInputs |= bit;
+            if (!hostInterpolationOnly || (program.Metadata().pixelPerspectiveInputs & bit) == 0u) {
+                program.Metadata().pixelLinearInputs |= bit;
+            }
         } else if (readsPair(PixelInput::PerspectiveSample) || readsPair(PixelInput::PerspectiveCenter) || readsPair(PixelInput::PerspectiveCentroid)) {
-            program.Metadata().pixelPerspectiveInputs |= bit;
+            if (!hostInterpolationOnly || (program.Metadata().pixelLinearInputs & bit) == 0u) {
+                program.Metadata().pixelPerspectiveInputs |= bit;
+            }
         }
     }
     (void)ir.Emit(IrOpcode::InterpolateHostP2, IrType::Void, {&ir.Constant(inst.source1.value), &ir.Constant(inst.source2.value), readOperand(inst.source0, IrType::F32), readOperand(inst.destination, IrType::F32), &ir.GetExec()});
@@ -91,8 +97,9 @@ void TranslationContext::vInterpMovF32(const RdnaInstruction& inst) {
     // Without per-vertex inputs the vertex values are approximated: P0 by the host's value (exact for
     // flat inputs) and the P10/P20 deltas by 0, as if the attribute were constant over the primitive.
     const bool flat = pixelInput != nullptr && inst.source1.value < pixelInput->inputNum && pixelInput->InputIsFlat(inst.source1.value);
+    const bool custom = pixelInput != nullptr && pixelInput->InputIsCustom(inst.source1.value);
     if (hostInterpolationOnly && !(flat && inst.source0.value == 2u)) {
-        writeOperand(inst.destination, inst.source0.value == 2u ? &ir.Emit(IrOpcode::GetAttribute, IrType::U32, {&ir.Constant(inst.source1.value), &ir.Constant(inst.source2.value)}) : &ir.Constant(0u));
+        writeOperand(inst.destination, (inst.source0.value == 2u || custom) ? &ir.Emit(IrOpcode::GetAttribute, IrType::U32, {&ir.Constant(inst.source1.value), &ir.Constant(inst.source2.value)}) : &ir.Constant(0u));
         return;
     }
     if (inst.source1.value < 32u) program.Metadata().pixelVertexOrderInputs |= 1u << inst.source1.value;
@@ -104,8 +111,23 @@ IrF32 TranslationContext::interpolationParameterF16(const RdnaInstruction& inst,
     if (pixelInput == nullptr || !pixelInput->InputIsFp16(inst.source1.value)) {
         throw std::runtime_error("pixel input " + std::to_string(inst.source1.value) + " is read with 16-bit interpolation without FP16_INTERP_MODE");
     }
-    if (inst.source1.value < 32u) program.Metadata().pixelVertexOrderInputs |= 1u << inst.source1.value;
-    return IrF32(ir.Emit(IrOpcode::GetInterpolationParameterF16, IrType::F32, {&ir.Constant(inst.source1.value), &ir.Constant(inst.source2.value), &ir.Constant(mode), &ir.Constant(inst.source1.opSel ? 1u : 0u)}));
+    const auto attr = inst.source1.value;
+    const auto chan = inst.source2.value;
+    const bool high = inst.source1.opSel;
+    if (hostInterpolationOnly) {
+        if (pixelInput->InputHalfIsDefault(attr, high)) {
+            return IrF32(ir.ConstantF32(mode == 2u ? std::bit_cast<float>(pixelInput->InputHalfDefaultBits(attr, chan & 3u, high)) : 0.0f));
+        }
+        if (mode != 2u) {
+            return IrF32(ir.ConstantF32(0.0f));
+        }
+        if (attr < 32u && !pixelInput->InputIsFp16Unpacked(attr)) {
+            program.Metadata().pixelFirstVertexInputs |= 1u << attr;
+        }
+        return IrF32(ir.Emit(IrOpcode::GetInterpolationParameterF16, IrType::F32, {&ir.Constant(attr), &ir.Constant(chan), &ir.Constant(2u), &ir.Constant(high ? 1u : 0u)}));
+    }
+    if (attr < 32u) program.Metadata().pixelVertexOrderInputs |= 1u << attr;
+    return IrF32(ir.Emit(IrOpcode::GetInterpolationParameterF16, IrType::F32, {&ir.Constant(attr), &ir.Constant(chan), &ir.Constant(mode), &ir.Constant(high ? 1u : 0u)}));
 }
 
 std::uint32_t TranslationContext::interpolationModeF16(const RdnaInstruction& inst) const {
@@ -129,6 +151,22 @@ void TranslationContext::vInterpP1F16(const RdnaInstruction& inst) {
 }
 
 void TranslationContext::vInterpP2F16(const RdnaInstruction& inst) {
+    if (hostInterpolationOnly && pixelInput != nullptr && inst.source0.kind == RdnaOperandKind::VectorRegister && inst.source1.value < 32u && pixelInput->InputIsFp16Unpacked(inst.source1.value)) {
+        const auto readsPair = [&](PixelInput input) {
+            const auto base = pixelInput->psInputVgpr[static_cast<std::size_t>(input)];
+            return base != ShaderPixelInputInfo::NoPixelInputVgpr && inst.source0.reg == base + 1u;
+        };
+        const auto bit = 1u << inst.source1.value;
+        if (readsPair(PixelInput::LinearSample) || readsPair(PixelInput::LinearCenter) || readsPair(PixelInput::LinearCentroid)) {
+            if ((program.Metadata().pixelPerspectiveInputs & bit) == 0u) {
+                program.Metadata().pixelLinearInputs |= bit;
+            }
+        } else if (readsPair(PixelInput::PerspectiveSample) || readsPair(PixelInput::PerspectiveCenter) || readsPair(PixelInput::PerspectiveCentroid)) {
+            if ((program.Metadata().pixelLinearInputs & bit) == 0u) {
+                program.Metadata().pixelPerspectiveInputs |= bit;
+            }
+        }
+    }
     const auto mode = interpolationModeF16(inst);
     const IrF32 delta = interpolationParameterF16(inst, 1u);
     IrValue* coordinate = readOperand(inst.source0, IrType::F32);
@@ -152,10 +190,6 @@ void TranslationContext::eXP(const RdnaInstruction& inst) {
 }
 
 bool TranslationContext::emitInterpolation(const RdnaInstruction& inst) {
-    const bool interpolates = inst.op == RdnaOpcode::VInterpP1F32 || inst.op == RdnaOpcode::VInterpP2F32 || inst.op == RdnaOpcode::VInterpP1llF16 || inst.op == RdnaOpcode::VInterpP1lvF16 || inst.op == RdnaOpcode::VInterpP2F16;
-    if (interpolates && pixelInput != nullptr && pixelInput->InputIsCustom(inst.source1.value)) {
-        throw std::runtime_error("pixel input " + std::to_string(inst.source1.value) + " passes its vertices through unchanged but is read with v_interp_p1/p2");
-    }
     switch (inst.op) {
         case RdnaOpcode::VInterpP1F32:
             vInterpP1F32(inst);

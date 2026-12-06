@@ -71,6 +71,7 @@ namespace AgcDriver::Graphics {
 namespace {
 
 Recorder* activeRecorder = nullptr;
+std::atomic<std::uint32_t> liveTimestampPools{0};
 
 bool DrawProfiled() {
     static const bool profiled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
@@ -1577,7 +1578,10 @@ Recorder::~Recorder() {
     spare.clear();
     for (auto prologue : sparePrologues) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &prologue);
     sparePrologues.clear();
-    for (const auto pool : sparePools) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
+    for (const auto pool : sparePools) {
+        context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
+        liveTimestampPools.fetch_sub(1, std::memory_order_relaxed);
+    }
     sparePools.clear();
     // Sync() above waited for every batch, so no submission still signals the timeline.
     if (timeline != VK_NULL_HANDLE) context.Function<PFN_vkDestroySemaphore>("vkDestroySemaphore")(context.device, timeline, nullptr);
@@ -2912,6 +2916,15 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key) {
             open->queries = sparePools.back();
             sparePools.pop_back();
         } else {
+#ifdef __APPLE__
+            // Metal caps simultaneous MTLCounterSampleBuffer allocations per device; exceeding it
+            // forces MoltenVK onto its emulated timestamp fallback, which crashes in finishQueries.
+            constexpr std::uint32_t MaxAppleTimestampPools = 16;
+            if (liveTimestampPools.load(std::memory_order_relaxed) >= MaxAppleTimestampPools) {
+                timingDropped.fetch_add(1, std::memory_order_relaxed);
+                return NoTiming;
+            }
+#endif
             VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             info.queryType = VK_QUERY_TYPE_TIMESTAMP;
             info.queryCount = queryCount;
@@ -2919,6 +2932,7 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key) {
                 open->queries = VK_NULL_HANDLE;
                 return NoTiming;
             }
+            liveTimestampPools.fetch_add(1, std::memory_order_relaxed);
         }
         function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->queries, 0, queryCount);
     }
@@ -4267,6 +4281,44 @@ void Recorder::KeepHighestIndex(std::uint64_t address, std::size_t bytes, Snapsh
         indexRanges.emplace(key, IndexRange{generation, registryGeneration, std::prev(indexRangeRecency.end()), highest, lowest});
     } catch (...) {
         indexRangeRecency.pop_back();
+        throw;
+    }
+}
+
+bool Recorder::KnownCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, CompactedIndexResult& result) {
+    const auto found = compactedIndices.find({address, bytes, indexSize, primitiveSize});
+    if (found == compactedIndices.end()) return false;
+    if (found->second.registryGeneration != GuestAllocations::GuestAllocationsGeneration_nid_postfix() || !GuestMemory::UnchangedSince(address, bytes, found->second.generation)) {
+        compactedIndexBytes -= found->first.bytes;
+        compactedIndexRecency.erase(found->second.recent);
+        compactedIndices.erase(found);
+        return false;
+    }
+    compactedIndexRecency.splice(compactedIndexRecency.end(), compactedIndexRecency, found->second.recent);
+    result = found->second.result;
+    return true;
+}
+
+void Recorder::KeepCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, std::uint64_t generation, std::uint64_t registryGeneration, CompactedIndexResult result) {
+    if (generation == 0 || bytes > CompactedIndexMaxBytes) return;
+    const CompactedIndexKey key{address, bytes, indexSize, primitiveSize};
+    if (const auto found = compactedIndices.find(key); found != compactedIndices.end()) {
+        compactedIndexBytes -= found->first.bytes;
+        compactedIndexRecency.erase(found->second.recent);
+        compactedIndices.erase(found);
+    }
+    while (!compactedIndices.empty() && (compactedIndices.size() >= CompactedIndexMaxEntries || compactedIndexBytes + bytes > CompactedIndexMaxBytes)) {
+        const auto oldest = compactedIndexRecency.front();
+        compactedIndexBytes -= oldest.bytes;
+        compactedIndices.erase(oldest);
+        compactedIndexRecency.pop_front();
+    }
+    compactedIndexRecency.push_back(key);
+    try {
+        compactedIndices.emplace(key, CompactedIndexEntry{generation, registryGeneration, std::prev(compactedIndexRecency.end()), std::move(result)});
+        compactedIndexBytes += bytes;
+    } catch (...) {
+        compactedIndexRecency.pop_back();
         throw;
     }
 }
@@ -5832,7 +5884,10 @@ void Recorder::release(Batch& batch) noexcept {
             } catch (...) {
             }
         }
-        if (batch.queries != VK_NULL_HANDLE) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.queries, nullptr);
+        if (batch.queries != VK_NULL_HANDLE) {
+            context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.queries, nullptr);
+            liveTimestampPools.fetch_sub(1, std::memory_order_relaxed);
+        }
     }
     batch.queries = VK_NULL_HANDLE;
     if (batch.samples != VK_NULL_HANDLE && batch.samplePool == nullptr) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.samples, nullptr);

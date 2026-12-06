@@ -25,21 +25,25 @@ namespace ShaderRecompiler
         }
 
         std::uint32_t PixelInputLocation(const ShaderPixelInputInfo& info, std::uint32_t input) {
-            if (input >= PixelParameterLimit || input >= info.inputNum) {
+            const bool highUnpacked = input >= 32u && input < 64u;
+            const auto base = highUnpacked ? input - 32u : input;
+            if (base >= PixelParameterLimit || base >= info.inputNum) {
                 FailEmit("pixel interpolator index is out of range");
             }
-            if (info.InputIsDefault(input) && (!info.InputIsFp16(input) || info.InputHalfIsDefault(input, true))) {
-                FailEmit("pixel input " + std::to_string(input) + " reads a default value, not a parameter");
+            if (!highUnpacked && info.InputIsDefault(base) && (!info.InputIsFp16(base) || info.InputHalfIsDefault(base, true))) {
+                FailEmit("pixel input " + std::to_string(base) + " reads a default value, not a parameter");
             }
-            return info.InputSlot(input);
+            return highUnpacked ? info.InputSlot(base) + 16u : info.InputSlot(base);
         }
 
         bool PixelInputIsCustom(const ShaderPixelInputInfo& info, std::uint32_t input) {
-            return info.InputIsCustom(input);
+            const auto base = input >= 32u && input < 64u ? input - 32u : input;
+            return info.InputIsCustom(base);
         }
 
         bool PixelInputIsFlat(const ShaderPixelInputInfo& info, std::uint32_t input) {
-            return input < info.inputNum && input < PixelParameterLimit && (info.interpolatorSettings[input] & PsInputFlatShade) != 0u && !PixelInputIsCustom(info, input);
+            const auto base = input >= 32u && input < 64u ? input - 32u : input;
+            return base < info.inputNum && base < PixelParameterLimit && (info.interpolatorSettings[base] & PsInputFlatShade) != 0u && !PixelInputIsCustom(info, base) && !info.SlotHasCustomUnpack(info.InputSlot(base));
         }
 
     }
@@ -87,7 +91,8 @@ namespace ShaderRecompiler
     }
 
     bool PixelParameterIsFlat(const SpirvEmitterState& state, std::uint32_t attr) {
-        return StageOf(state) == IrShaderStage::Pixel && (PixelInputIsFlat(PixelInfo(state), attr) || (attr < 32u && (state.program.Metadata().pixelFirstVertexInputs >> attr & 1u) != 0u));
+        const auto base = attr >= 32u && attr < 64u ? attr - 32u : attr;
+        return StageOf(state) == IrShaderStage::Pixel && (PixelInputIsFlat(PixelInfo(state), base) || (base < 32u && (state.program.Metadata().pixelFirstVertexInputs >> base & 1u) != 0u));
     }
 
     bool PixelParameterIsCustom(const SpirvEmitterState& state, std::uint32_t attr) {
@@ -95,12 +100,14 @@ namespace ShaderRecompiler
     }
 
     bool PixelParameterIsDefault(const SpirvEmitterState& state, std::uint32_t attr) {
-        return StageOf(state) == IrShaderStage::Pixel && PixelInfo(state).InputIsDefault(attr);
+        const auto base = attr >= 32u && attr < 64u ? attr - 32u : attr;
+        return StageOf(state) == IrShaderStage::Pixel && PixelInfo(state).InputIsDefault(base);
     }
 
     bool PixelParameterIsLinear(const SpirvEmitterState& state, std::uint32_t attr) {
+        const auto base = attr >= 32u && attr < 64u ? attr - 32u : attr;
         const auto& metadata = state.program.Metadata();
-        return StageOf(state) == IrShaderStage::Pixel && PixelInfo(state).InputIsLinear(attr, metadata.pixelLinearInputs, metadata.pixelPerspectiveInputs);
+        return StageOf(state) == IrShaderStage::Pixel && PixelInfo(state).InputIsLinear(base, metadata.pixelLinearInputs, metadata.pixelPerspectiveInputs);
     }
 
     VertexInputScalarKind VertexParameterScalarKind(const SpirvEmitterState& state, std::uint32_t location) {

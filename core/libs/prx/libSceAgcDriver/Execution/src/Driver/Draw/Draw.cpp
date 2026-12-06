@@ -42,6 +42,82 @@ namespace AgcDriver::DriverDetail {
 
 namespace {
 
+std::uint64_t CustomInterpHash(const ShaderRecompiler::ShaderPixelStageInfo& pixel) {
+    std::uint64_t h = 14695981039346656037ull ^ pixel.interpolatorCount;
+    for (std::uint32_t i = 0u; i < pixel.interpolatorCount && i < pixel.interpolatorSettings.size(); ++i) {
+        h ^= pixel.interpolatorSettings[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+struct CustomPairKey {
+    std::uint64_t vs = 0;
+    std::uint64_t ps = 0;
+    std::uint64_t interp = 0;
+    auto operator<=>(const CustomPairKey&) const = default;
+};
+
+std::mutex& CustomPairMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+using CustomModeArray = std::array<std::uint8_t, 15>;
+
+bool HasAnyCustomMode(const CustomModeArray& modes) {
+    return std::ranges::any_of(modes, [](std::uint8_t m) { return m != 0u; });
+}
+
+std::map<CustomPairKey, CustomModeArray>& CustomPairModes() {
+    static std::map<CustomPairKey, CustomModeArray> modes;
+    return modes;
+}
+
+CustomModeArray LookupCustomPairModes(std::span<const DrawProgram> programs, const ShaderRecompiler::ShaderPixelStageInfo& pixel, const Graphics::State& graphics, const ShaderRecompiler::SpirvTarget& target) {
+    constexpr std::uint32_t SpirvCapabilityGeometry = 2u;
+    if (target.fragmentShaderBarycentricEnabled || graphics.rectList || graphics.stages.path != Graphics::ShaderPath::Vertex || programs.size() != 2u) return {};
+    if (std::ranges::find(target.supportedCapabilities, SpirvCapabilityGeometry) != target.supportedCapabilities.end()) return {};
+    const CustomPairKey key{programs[0].binary.codeAddress, programs[1].binary.codeAddress, CustomInterpHash(pixel)};
+    std::lock_guard lock(CustomPairMutex());
+    const auto found = CustomPairModes().find(key);
+    return found != CustomPairModes().end() ? found->second : CustomModeArray{};
+}
+
+void StoreCustomPairModes(std::span<const DrawProgram> programs, const ShaderRecompiler::ShaderPixelStageInfo& pixel, const CustomModeArray& modes) {
+    if (programs.size() != 2u || !HasAnyCustomMode(modes)) return;
+    const CustomPairKey key{programs[0].binary.codeAddress, programs[1].binary.codeAddress, CustomInterpHash(pixel)};
+    std::lock_guard lock(CustomPairMutex());
+    CustomPairModes().emplace(key, modes);
+}
+
+std::uint32_t Fp16UnpackMask(const ShaderRecompiler::ShaderPixelStageInfo& pixel, const Graphics::State& graphics, const ShaderRecompiler::SpirvTarget& target) {
+    constexpr std::uint32_t SpirvCapabilityGeometry = 2u;
+    if (target.fragmentShaderBarycentricEnabled) return 0u;
+    if (std::ranges::find(target.supportedCapabilities, SpirvCapabilityGeometry) != target.supportedCapabilities.end()) return 0u;
+    if (graphics.stages.path != Graphics::ShaderPath::Vertex || graphics.rectList) return 0u;
+    std::uint32_t mask = 0u;
+    for (std::uint32_t input = 0u; input < pixel.interpolatorCount && input < pixel.interpolatorSettings.size(); ++input) {
+        const auto setting = pixel.interpolatorSettings[input];
+        const bool isFp16 = (setting & 0x80000u) != 0u;
+        const bool isFlat = (setting & 0x400u) != 0u;
+        const bool isCustom = (setting & 0x420u) == 0x420u;
+        const bool lowDef = (setting & 0x420u) == 0x20u;
+        const bool highDef = (setting & 0x100000u) != 0u;
+        const auto slot = setting & 0x1fu;
+        if (isFp16 && !isFlat && !isCustom && (!lowDef || !highDef) && slot < 15u) {
+            mask |= 1u << slot;
+        }
+    }
+    for (std::uint32_t input = 0u; input < pixel.interpolatorCount && input < pixel.interpolatorSettings.size(); ++input) {
+        const auto setting = pixel.interpolatorSettings[input];
+        const auto slot = setting & 0x1fu;
+        if (slot >= 16u && slot < 31u) mask &= ~(1u << (slot - 16u));
+        if ((setting & 0x80000u) == 0u && (setting & 0x420u) != 0x20u && slot < 15u) mask &= ~(1u << slot);
+    }
+    return mask;
+}
+
 bool TraceShaderCorrelation() {
     static const bool enabled = std::getenv("APS5_TRACE_SHADER_CORRELATION") != nullptr;
     return enabled && AgcDriver::CaptureTrace::Enabled();
@@ -601,6 +677,7 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
     }
     auto& pixel = tail.pixel;
     pixel = decode->pixel;
+    pixel.customUnpackModes = LookupCustomPairModes(decode->programs, decode->pixel, decode->state, localDevice->Target());
     const bool writesPrograms = graphics.stages.mesh || drawParameters.indirect || !userPatches.empty();
     auto& writablePrograms = tail.writablePrograms;
     if (writesPrograms) writablePrograms = decode->programs;
@@ -687,6 +764,8 @@ DrawVerdict Driver::draw(QueueState& queue, std::span<const std::uint32_t> packe
         if (vertexInfos[i]) {
             vertexInfos[i]->paClVsOutCntl = PositionExportLayout(program.snapshot.get(), program.codeOffset, program.binary.code, readRegister(queue.context, 0x207), program.tailContinuation.get()) | graphics.layerExports | graphics.viewportExports;
             vertexInfos[i]->depthRemapMode = graphics.depthRemap.mode;
+            vertexInfos[i]->fp16ExportMask = Fp16UnpackMask(decode->pixel, graphics, localDevice->Target());
+            vertexInfos[i]->customExportModes = LookupCustomPairModes(programs, decode->pixel, graphics, localDevice->Target());
             Graphics::ApplyPointSize(graphics, *vertexInfos[i]);
         }
     };
@@ -976,6 +1055,8 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         if (vertexInfos[i]) {
             vertexInfos[i]->paClVsOutCntl = PositionExportLayout(program.snapshot.get(), program.codeOffset, program.binary.code, tail.reg207, program.tailContinuation.get()) | graphics.layerExports | graphics.viewportExports;
             vertexInfos[i]->depthRemapMode = graphics.depthRemap.mode;
+            vertexInfos[i]->fp16ExportMask = Fp16UnpackMask(decode->pixel, graphics, localDevice->Target());
+            vertexInfos[i]->customExportModes = LookupCustomPairModes(programs, decode->pixel, graphics, localDevice->Target());
             Graphics::ApplyPointSize(graphics, *vertexInfos[i]);
         }
     };
@@ -1072,6 +1153,21 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                     for (auto previous = i; previous-- > 0;) {
                         if (programResults[previous] == nullptr) continue;
                         pixel = Graphics::DefaultUnexportedInputs(decode->pixel, programResults[previous]->parameterExports);
+                        if (const auto wantedFp16 = Fp16UnpackMask(decode->pixel, graphics, localDevice->Target()); wantedFp16 != 0u) {
+                            const auto& exports = programResults[previous]->parameterExports;
+                            std::uint32_t unpacked = 0u;
+                            for (std::uint32_t slot = 0u; slot < 15u; ++slot) {
+                                if (((wantedFp16 >> slot) & 1u) != 0u &&
+                                    std::ranges::find(exports, slot) != exports.end() &&
+                                    std::ranges::find(exports, slot + 16u) != exports.end()) {
+                                    unpacked |= 1u << slot;
+                                }
+                            }
+                            pixel.fp16UnpackMask = unpacked;
+                        }
+                        if (const auto learnedCustom = LookupCustomPairModes(programs, decode->pixel, graphics, localDevice->Target()); HasAnyCustomMode(learnedCustom) && programResults[previous]->customExportModes == learnedCustom) {
+                            pixel.customUnpackModes = learnedCustom;
+                        }
                         break;
                     }
                 }
@@ -1198,6 +1294,48 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         stages[1].registeredImageViews = stageCaptures[1].registeredViews.get();
         require(programResults[1]->barycentricEmulation.active && programResults[1]->pushConstants.size() == pushBytes, "emulating barycentrics for a last provoking vertex changed the pixel shader's push constants or left it without emulated barycentrics");
     }
+    if (!graphics.rectList && !lastVertexPatches && graphics.stages.path == Graphics::ShaderPath::Vertex && programs.size() == 2u && programResults[0] != nullptr && programResults[1] != nullptr && stages.size() == 2u && programResults[1]->barycentricEmulation.active && HasAnyCustomMode(programResults[1]->wantedCustomUnpackModes)) {
+        const auto wanted = programResults[1]->wantedCustomUnpackModes;
+        const auto& exports = programResults[0]->parameterExports;
+        bool canUnpack = true;
+        const bool vsAlreadyCustom = HasAnyCustomMode(programResults[0]->customExportModes);
+        for (std::uint32_t slot = 0u; slot < 15u; ++slot) {
+            if (wanted[slot] == 0u) continue;
+            if (std::ranges::find(exports, slot) == exports.end()) {
+                canUnpack = false;
+                break;
+            }
+            if (!vsAlreadyCustom && std::ranges::find(exports, slot + 16u) != exports.end()) {
+                canUnpack = false;
+                break;
+            }
+        }
+        if (canUnpack) {
+            if (!vertexInfos[0]) decodeVertexInfo(0);
+            if (vertexInfos[0]) {
+                vertexInfos[0]->customExportModes = wanted;
+                if (programResults[0]->customExportModes != wanted) {
+                    compiledStages.push_back(materializeDrawStage(0, pushOffsets[0], queue, submission, packetOffset, traceToken, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics));
+                    if (!rejected.empty()) return DrawVerdict::Rejected;
+                    programResults[0] = compiledStages.back().get();
+                    stages[0].program = programResults[0];
+                    stages[0].registeredImageViews = stageCaptures[0].registeredViews.get();
+                }
+                if (programResults[0]->customExportModes == wanted) {
+                    pixel = Graphics::DefaultUnexportedInputs(decode->pixel, programResults[0]->parameterExports);
+                    pixel.customUnpackModes = wanted;
+                    compiledStages.push_back(materializeDrawStage(1, pushOffsets[1], queue, submission, packetOffset, traceToken, programs, graphics, pixel, vertexInfos, memory, linked, drawParameters, localDevice, *shaderMemory, stageCaptures, recompiled, drawHit, matched, matchedRegions, profile, dumpTarget, dumpSlot1, captures, phaseTiming, phaseMs, rejected, meshBarycentrics));
+                    if (!rejected.empty()) return DrawVerdict::Rejected;
+                    programResults[1] = compiledStages.back().get();
+                    stages[1].program = programResults[1];
+                    stages[1].registeredImageViews = stageCaptures[1].registeredViews.get();
+                    if (!programResults[1]->barycentricEmulation.active) {
+                        StoreCustomPairModes(programs, decode->pixel, wanted);
+                    }
+                }
+            }
+        }
+    }
     if (!programs.empty() && programResults.back() != nullptr && programResults.back()->barycentricEmulation.active && graphics.stages.path == Graphics::ShaderPath::Geometry) {
         require(localDevice->Target().mesh.has_value(), "a pixel shader on the mesh path reads barycentrics, and this device has neither VK_KHR_fragment_shader_barycentric nor mesh shaders (VK_EXT_mesh_shader), so they cannot be provided or emulated");
         require(!graphics.rectList && graphics.stages.mesh && programs.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && stages.size() == 2, "a pixel shader that reads barycentrics needs exactly one mesh program before it to emulate them");
@@ -1222,11 +1360,33 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             stages.insert(stages.begin() + 1, Graphics::CompiledShader{Stage::Geometry, &results.back(), 0});
         } else {
             require((graphics.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!graphics.primitiveRestart || !localDevice->PrimitiveListRestart())) || (graphics.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!graphics.primitiveRestart || !drawParameters.indexed)), "a pixel shader that reads barycentrics without VK_KHR_fragment_shader_barycentric or geometry shaders needs a triangle list, with primitive restart only on a device without VK_EXT_primitive_topology_list_restart, or a triangle strip, with primitive restart only in a non-indexed draw");
-            auto patches = ShaderRecompiler::BuildBarycentricTessellationShaders(*programResults[0], *programResults[1], localDevice->Target(), localDevice->MaxFragmentInputComponents(), graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? 2u : 0u);
-            const auto first = results.size();
-            results.push_back(std::move(patches.control));
-            results.push_back(std::move(patches.evaluation));
-            stages.insert(stages.begin() + 1, {{Stage::TessellationControl, &results[first], 0}, {Stage::TessellationEvaluation, &results[first + 1], 0}});
+            struct BarycentricPatchKey {
+                std::uint64_t vertexLow = 0;
+                std::uint64_t vertexHigh = 0;
+                std::uint64_t fragmentLow = 0;
+                std::uint64_t fragmentHigh = 0;
+                std::uint32_t provokingVertex = 0;
+                auto operator<=>(const BarycentricPatchKey&) const = default;
+            };
+            static std::mutex barycentricPatchMutex;
+            static std::map<BarycentricPatchKey, ShaderRecompiler::BarycentricTessellationShaders> barycentricPatchCache;
+            const auto vertexHash = programResults[0]->spirv.ContentHash();
+            const auto fragmentHash = programResults[1]->spirv.ContentHash();
+            const std::uint32_t provokingVertex = graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? 2u : 0u;
+            const BarycentricPatchKey key{vertexHash.low, vertexHash.high, fragmentHash.low, fragmentHash.high, provokingVertex};
+            const ShaderRecompiler::BarycentricTessellationShaders* cachedPatches = nullptr;
+            {
+                std::lock_guard patchLock(barycentricPatchMutex);
+                if (const auto found = barycentricPatchCache.find(key); found != barycentricPatchCache.end()) {
+                    cachedPatches = &found->second;
+                }
+            }
+            if (cachedPatches == nullptr) {
+                auto built = ShaderRecompiler::BuildBarycentricTessellationShaders(*programResults[0], *programResults[1], localDevice->Target(), localDevice->MaxFragmentInputComponents(), provokingVertex);
+                std::lock_guard patchLock(barycentricPatchMutex);
+                cachedPatches = &barycentricPatchCache.emplace(key, std::move(built)).first->second;
+            }
+            stages.insert(stages.begin() + 1, {{Stage::TessellationControl, &cachedPatches->control, 0}, {Stage::TessellationEvaluation, &cachedPatches->evaluation, 0}});
         }
     }
     if (!programs.empty() && programResults.front() != nullptr && programResults.front()->meshEmulation == ShaderRecompiler::MeshEmulationRole::Compute) {
@@ -1651,6 +1811,8 @@ void Driver::restartFinishedDraw(DrawTail& tail) {
         if (!tail.vertexInfos[i]) continue;
         tail.vertexInfos[i]->paClVsOutCntl = PositionExportLayout(program.snapshot.get(), program.codeOffset, program.binary.code, tail.reg207, program.tailContinuation.get()) | graphics.layerExports | graphics.viewportExports;
         tail.vertexInfos[i]->depthRemapMode = graphics.depthRemap.mode;
+        tail.vertexInfos[i]->fp16ExportMask = Fp16UnpackMask(tail.decode->pixel, graphics, tail.localDevice->Target());
+        tail.vertexInfos[i]->customExportModes = LookupCustomPairModes(tail.decode->programs, tail.decode->pixel, graphics, tail.localDevice->Target());
         Graphics::ApplyPointSize(graphics, *tail.vertexInfos[i]);
     }
     tail.shaderMemory = std::make_unique<ShaderMemory>(tail.memory, &queryPendingWrite, &observePendingWrite, hookWaitCounter(), &QueryPendingSpan);

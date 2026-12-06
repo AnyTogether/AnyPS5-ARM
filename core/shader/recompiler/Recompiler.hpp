@@ -263,6 +263,8 @@ struct ShaderPixelStageInfo {
     std::array<std::uint8_t, 32> sampleLocations{};
     std::vector<TargetMerge> targetMerges{};
     std::array<std::uint32_t, 4> sampleOrder{};
+    std::uint32_t fp16UnpackMask = 0;
+    std::array<std::uint8_t, 15> customUnpackModes{};
 };
 
 struct ShaderVertexBufferResource {
@@ -290,6 +292,8 @@ struct ShaderVertexStageInfo {
     float pointSize = 1.0f;
     float pointSizeMin = 0.0f;
     float pointSizeMax = 0.0f;
+    std::uint32_t fp16ExportMask = 0;
+    std::array<std::uint8_t, 15> customExportModes{};
 };
 
 struct ShaderFloatMode {
@@ -979,6 +983,8 @@ struct CompiledShaderArtifact {
     bool bdaWrites = false;
     bool layerReplaySafe = false;
     std::uint32_t stencilReferenceDword = 0xffffffffu;
+    std::array<std::uint8_t, 15> wantedCustomUnpackModes{};
+    std::array<std::uint8_t, 15> customExportModes{};
     std::uint64_t variantId = 0;
 };
 

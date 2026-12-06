@@ -218,8 +218,8 @@ void Check(const Case& item, std::size_t results) {
         const auto floor = std::max(static_cast<float>(sample.clamp), view);
         const auto sampled = Level(gradient, floor, maxLod, last, item.baseLevel);
         const auto explicitLevel = [&](float lod, float clamp) {
-            const auto clamped = view > 0.0f ? std::max({lod, clamp, view}) : std::max(lod, clamp);
-            return Level(clamped + static_cast<float>(item.bias) / 256.0f, 0.0f, maxLod, last, item.baseLevel);
+            const auto biased = std::max(lod, clamp) + static_cast<float>(item.bias) / 256.0f;
+            return Level(biased, view, maxLod, last, item.baseLevel);
         };
         const auto none = -std::numeric_limits<float>::infinity();
         const auto levelOf = [&](std::size_t index) {
@@ -417,8 +417,8 @@ int main(int argc, char** argv) {
             RunPairing(*device, Pairing{0x140u, 0u, {0u, 0u, 2u << 26u, 0u}});
             CheckPairing(Pairing{0x140u, 0u, {0u, 0u, 2u << 26u, 0u}});
             RequireRejected(*device, Pairing{0x300u, 0u, {0u, 0u, 0u, 0u}, 0x100u, 4u}, "which holds the LOD at 0, also samples image 1 with another minimum LOD, which is not implemented");
-            RequireRejected(*device, Case{0x200u, 0u, 0xfffu, 1u, -256}, "to an explicit LOD that S# 0 biases by -256/256, which is not implemented");
-            RequireRejected(*device, Case{0x200u, 0u, 0xfffu, 1u, 64}, "to an explicit LOD that S# 0 biases by 64/256, which is not implemented");
+            RunAndCheck(*device, Code, 6u, Case{0x200u, 0u, 0xfffu, 1u, -256}, false);
+            RunAndCheck(*device, Code, 6u, Case{0x200u, 0u, 0xfffu, 1u, 64}, false);
             RequireRejected(*device, Case{0x200u, 0u, 0xfffu, 1u, 0, 1u << 20u}, "and S# 0 has different magnification and minification filters");
         }
         std::puts(shaderClamp ? "image sample LOD clamp tests passed in the shader-clamp lane" : "image sample LOD clamp tests passed in the image-view lane");

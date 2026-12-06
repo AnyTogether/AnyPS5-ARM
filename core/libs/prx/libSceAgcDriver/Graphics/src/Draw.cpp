@@ -2183,32 +2183,104 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
             inputs.nothing = true;
             return inputs;
         }
-        GuestMemory::FlushGpuWrites(draw.indexAddress, static_cast<std::size_t>(indexBytes));
-        auto compacted = std::make_shared<Buffer>(context, static_cast<std::size_t>(indexBytes), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-        const auto bytes = compacted->Bytes().first(static_cast<std::size_t>(indexBytes));
-        GuestMemory::Read(draw.indexAddress, bytes, draw.indexSize);
         const auto primitiveSize = state.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1u : state.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2u : 3u;
-        const auto count = draw.indirect ? draw.indexCount : CompactListRestart(bytes, draw.indexSize, primitiveSize);
-        const auto kept = bytes.first(static_cast<std::size_t>(count) * draw.indexSize);
-        const bool restartLeft = draw.indirect.has_value();
-        auto bounds = DrawIndexRange(kept, draw.indexSize, restartLeft);
+        const auto restartIndex = draw.indexSize == 2 ? 0xffffu : 0xffffffffu;
         constexpr std::uint32_t ZeroFetchSlack = 0x10000u;
-        if (const auto zeroFrom = bounds && !shaders.front().program->vertexAttributes.empty() ? ZeroFetchVertex(shaders.front().program->vertexAttributes) : std::nullopt) {
+        const auto zeroFrom = !shaders.front().program->vertexAttributes.empty() ? ZeroFetchVertex(shaders.front().program->vertexAttributes) : std::nullopt;
+        const auto needsZeroClamp = [&](std::uint32_t highestVal) {
+            if (!zeroFrom) return false;
             const auto limit = *zeroFrom > draw.firstVertex ? *zeroFrom - draw.firstVertex : 0u;
-            if (bounds->highest >= limit && bounds->highest - limit >= ZeroFetchSlack) bounds = ClampDrawIndices(kept, draw.indexSize, restartLeft, limit);
+            return highestVal >= limit && highestVal - limit >= ZeroFetchSlack;
+        };
+        // Fast path A: if the index buffer is in-place (imported, no pending GPU writes) and contains
+        // no restart index (cached across frames by InPlaceIndexRange), bind it directly with zero
+        // allocation, zero copy, and zero compaction.
+        bool handledFast = false;
+        const auto* fastImport = context.recorder != nullptr ? InPlaceDrawInput(context, draw.indexAddress, static_cast<std::size_t>(indexBytes), draw.indexSize, nullptr, static_cast<std::size_t>(indexBytes), reads) : nullptr;
+        if (fastImport != nullptr) {
+            const auto completeCount = draw.indirect ? draw.indexCount : (draw.indexCount / primitiveSize) * primitiveSize;
+            const auto completeBytes = static_cast<std::uint64_t>(completeCount) * draw.indexSize;
+            if (completeBytes == 0) {
+                inputs.nothing = true;
+                return inputs;
+            }
+            GuestMemory::CheckRange(reinterpret_cast<const void*>(draw.indexAddress), static_cast<std::size_t>(completeBytes), draw.indexSize);
+            const auto range = InPlaceIndexRange(*context.recorder, draw.indexAddress, static_cast<std::size_t>(completeBytes), draw.indexSize, /*skipRestart=*/false);
+            if (range.highest && *range.highest < restartIndex && !needsZeroClamp(*range.highest)) {
+                if (args != nullptr && args->capturedRecords &&
+                    (*range.highest > context.limits.maxDrawIndexedIndexValue || args->vertexConstant > std::numeric_limits<std::uint32_t>::max() - *range.highest)) {
+                    inputs.result = DrawResult::NeedsIndividualRecords;
+                    return inputs;
+                }
+                Require(*range.highest <= context.limits.maxDrawIndexedIndexValue, "index exceeds the device's indexed draw limit");
+                inputs.maxIndex = *range.highest;
+                inputs.minIndex = range.lowest;
+                if (!draw.indirect) inputs.indexCount = completeCount;
+                inputs.indexHandle = fastImport->buffer;
+                inputs.indexOffset = HostImportOffset(*fastImport, draw.indexAddress);
+                inputs.inPlaceReads.emplace_back(draw.indexAddress, draw.indexAddress + completeBytes);
+                handledFast = true;
+            }
         }
-        if (!bounds) {
-            inputs.nothing = true;
-            return inputs;
+        // Fast path B: for direct draws that do contain restart indices (or are not in-place) on
+        // unchanged guest memory, reuse a cached compacted index buffer instead of re-allocating
+        // and re-compacting every frame.
+        if (!handledFast && !draw.indirect && context.recorder != nullptr) {
+            GuestMemory::FlushGpuWrites(draw.indexAddress, static_cast<std::size_t>(indexBytes));
+            if (!context.recorder->PendingWriteOverlaps(draw.indexAddress, static_cast<std::size_t>(indexBytes))) {
+                const auto generation = GuestMemory::CollectWrites(draw.indexAddress, static_cast<std::size_t>(indexBytes));
+                Recorder::CompactedIndexResult cached;
+                if (generation != 0 && context.recorder->KnownCompactedIndex(draw.indexAddress, static_cast<std::size_t>(indexBytes), draw.indexSize, primitiveSize, cached)) {
+                    if (!cached.highest) {
+                        inputs.nothing = true;
+                        return inputs;
+                    }
+                    if (!needsZeroClamp(*cached.highest)) {
+                        Require(*cached.highest <= context.limits.maxDrawIndexedIndexValue, "index exceeds the device's indexed draw limit");
+                        inputs.maxIndex = *cached.highest;
+                        inputs.minIndex = cached.lowest;
+                        inputs.indexCount = cached.count;
+                        inputs.listRestartPrimitive = primitiveSize;
+                        inputs.indices = std::move(cached.buffer);
+                        inputs.indexHandle = inputs.indices->Handle();
+                        inputs.indexOffset = 0;
+                        handledFast = true;
+                    }
+                }
+            }
         }
-        Require(bounds->highest <= context.limits.maxDrawIndexedIndexValue, "index exceeds the device's indexed draw limit");
-        inputs.maxIndex = bounds->highest;
-        inputs.minIndex = bounds->lowest;
-        inputs.indexCount = count;
-        inputs.listRestartPrimitive = primitiveSize;
-        inputs.indices = std::move(compacted);
-        inputs.indexHandle = inputs.indices->Handle();
-        inputs.indexOffset = 0;
+        if (!handledFast) {
+            GuestMemory::FlushGpuWrites(draw.indexAddress, static_cast<std::size_t>(indexBytes));
+            const auto registryGeneration = !draw.indirect && context.recorder != nullptr ? GuestAllocations::GuestAllocationsGeneration_nid_postfix() : 0ull;
+            const auto generation = !draw.indirect && context.recorder != nullptr && !context.recorder->PendingWriteOverlaps(draw.indexAddress, static_cast<std::size_t>(indexBytes)) ? GuestMemory::CollectWrites(draw.indexAddress, static_cast<std::size_t>(indexBytes)) : 0ull;
+            auto compacted = std::make_shared<Buffer>(context, static_cast<std::size_t>(indexBytes), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+            const auto bytes = compacted->Bytes().first(static_cast<std::size_t>(indexBytes));
+            GuestMemory::Read(draw.indexAddress, bytes, draw.indexSize);
+            const auto count = draw.indirect ? draw.indexCount : CompactListRestart(bytes, draw.indexSize, primitiveSize);
+            const auto kept = bytes.first(static_cast<std::size_t>(count) * draw.indexSize);
+            const bool restartLeft = draw.indirect.has_value();
+            auto bounds = DrawIndexRange(kept, draw.indexSize, restartLeft);
+            const bool canCache = !draw.indirect && context.recorder != nullptr && generation != 0 && (!bounds || !needsZeroClamp(bounds->highest));
+            if (canCache) {
+                context.recorder->KeepCompactedIndex(draw.indexAddress, static_cast<std::size_t>(indexBytes), draw.indexSize, primitiveSize, generation, registryGeneration, Recorder::CompactedIndexResult{bounds ? compacted : nullptr, count, bounds ? std::optional<std::uint32_t>(bounds->highest) : std::nullopt, bounds ? bounds->lowest : 0u});
+            }
+            if (bounds && needsZeroClamp(bounds->highest)) {
+                const auto limit = *zeroFrom > draw.firstVertex ? *zeroFrom - draw.firstVertex : 0u;
+                bounds = ClampDrawIndices(kept, draw.indexSize, restartLeft, limit);
+            }
+            if (!bounds) {
+                inputs.nothing = true;
+                return inputs;
+            }
+            Require(bounds->highest <= context.limits.maxDrawIndexedIndexValue, "index exceeds the device's indexed draw limit");
+            inputs.maxIndex = bounds->highest;
+            inputs.minIndex = bounds->lowest;
+            inputs.indexCount = count;
+            inputs.listRestartPrimitive = primitiveSize;
+            inputs.indices = std::move(compacted);
+            inputs.indexHandle = inputs.indices->Handle();
+            inputs.indexOffset = 0;
+        }
     } else if (draw.indexed) {
         const bool listTopology = state.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         const bool skipRestart = state.primitiveRestart && (!listTopology || context.primitiveListRestart || state.stages.mesh);
