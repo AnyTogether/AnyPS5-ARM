@@ -143,6 +143,16 @@ struct ShaderVertexInputInfo {
     ShaderTessellationInputInfo tess;
     bool fetchExternal = false;
     bool fetchEmbedded = false;
+    std::uint32_t fp16ExportMask = 0;
+    std::array<std::uint8_t, 15> customExportModes{};
+
+    [[nodiscard]] std::uint32_t CustomExportMode(std::uint32_t slot, std::uint32_t component) const {
+        return slot < 15u && component < 4u ? ((customExportModes[slot] >> (component * 2u)) & 3u) : 0u;
+    }
+
+    [[nodiscard]] bool SlotHasCustomExport(std::uint32_t slot) const {
+        return slot < 15u && customExportModes[slot] != 0u;
+    }
 };
 
 struct ShaderComputeInputInfo: ShaderWorkgroupInputInfo {
@@ -199,6 +209,8 @@ struct ShaderPixelInputInfo {
     bool mergeDepthStencilWrites = false;
     bool mergeDepthStencilTests = false;
     std::array<std::uint32_t, 4> sampleOrder{};
+    std::uint32_t fp16UnpackMask = 0;
+    std::array<std::uint8_t, 15> customUnpackModes{};
 
     bool HasPositionInput() const {
         return psPosX || psPosY || psPosZ || psPosW;
@@ -255,6 +267,25 @@ struct ShaderPixelInputInfo {
 
     [[nodiscard]] bool InputIsFp16(std::uint32_t input) const {
         return input < inputNum && input < 32u && (interpolatorSettings[input] & 0x80000u) != 0u;
+    }
+
+    [[nodiscard]] bool InputIsFp16Unpacked(std::uint32_t input) const {
+        const auto slot = InputSlot(input);
+        return InputIsFp16(input) && !InputIsFlat(input) && !InputIsCustom(input) && slot < 15u && ((fp16UnpackMask >> slot) & 1u) != 0u;
+    }
+
+    [[nodiscard]] std::uint32_t CustomUnpackMode(std::uint32_t input, std::uint32_t component) const {
+        const auto slot = InputSlot(input);
+        return InputIsCustom(input) && !InputIsDefault(input) && slot < 15u && component < 4u ? ((customUnpackModes[slot] >> (component * 2u)) & 3u) : 0u;
+    }
+
+    [[nodiscard]] bool InputHasCustomUnpack(std::uint32_t input) const {
+        const auto slot = InputSlot(input);
+        return InputIsCustom(input) && !InputIsDefault(input) && slot < 15u && customUnpackModes[slot] != 0u;
+    }
+
+    [[nodiscard]] bool SlotHasCustomUnpack(std::uint32_t slot) const {
+        return slot < 15u && customUnpackModes[slot] != 0u;
     }
 
     [[nodiscard]] bool InputHalfIsDefault(std::uint32_t input, bool high) const {

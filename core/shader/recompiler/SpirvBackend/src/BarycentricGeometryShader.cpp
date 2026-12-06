@@ -192,11 +192,14 @@ public:
         const auto invocationId = addInterface(spv::StorageClassInput, intType);
         decorate(invocationId, spv::DecorationBuiltIn, spv::BuiltInInvocationId);
         const auto glIn = addInterface(spv::StorageClassInput, perVertexArrayType);
-        const auto glOut = addInterface(spv::StorageClassOutput, stageVertexArrayType);
+        const auto glOut = addInterface(spv::StorageClassOutput, perVertexArrayType);
         std::uint32_t clipIn = 0u;
+        std::uint32_t clipOut = 0u;
         if (clipDistances != 0u) {
             clipIn = addInterface(spv::StorageClassInput, controlInputClipType);
             decorate(clipIn, spv::DecorationBuiltIn, spv::BuiltInClipDistance);
+            clipOut = addInterface(spv::StorageClassOutput, controlInputClipType);
+            decorate(clipOut, spv::DecorationBuiltIn, spv::BuiltInClipDistance);
         }
         const auto floatArray = [&](std::uint32_t size) { return builder.Type(spv::OpTypeArray, floatType, constant(uintType, size)); };
         const auto outer = addInterface(spv::StorageClassOutput, floatArray(4u));
@@ -230,7 +233,7 @@ public:
         builder.AddFunction(spv::OpBranch, afterLevels);
         builder.AddFunction(spv::OpLabel, afterLevels);
         store(result(spv::OpAccessChain, ptrOutputVec4, glOut, invocation, constant(intType, 0u)), load(vec4FloatType, result(spv::OpAccessChain, ptrInputVec4, glIn, invocation, constant(intType, 0u))));
-        if (clipDistances != 0u) store(result(spv::OpAccessChain, ptrControlOutputClip, glOut, invocation, constant(intType, 1u)), load(clipArrayType, result(spv::OpAccessChain, ptrControlInputClip, clipIn, invocation)));
+        if (clipDistances != 0u) store(result(spv::OpAccessChain, ptrControlOutputClip, clipOut, invocation), load(clipArrayType, result(spv::OpAccessChain, ptrControlInputClip, clipIn, invocation)));
         for (const auto& [input, output] : parameters) store(result(spv::OpAccessChain, ptrOutputVec4, output, invocation), load(vec4FloatType, result(spv::OpAccessChain, ptrInputVec4, input, invocation)));
         return finish();
     }
@@ -240,13 +243,23 @@ public:
         addDomain();
         const auto tessCoord = addInterface(spv::StorageClassInput, vec3FloatType);
         decorate(tessCoord, spv::DecorationBuiltIn, spv::BuiltInTessCoord);
-        const auto glIn = addInterface(spv::StorageClassInput, stageVertexArrayType);
+        const auto glIn = addInterface(spv::StorageClassInput, perVertexArrayType);
+        std::uint32_t clipIn = 0u;
+        if (clipDistances != 0u) {
+            clipIn = addInterface(spv::StorageClassInput, controlInputClipType);
+            decorate(clipIn, spv::DecorationBuiltIn, spv::BuiltInClipDistance);
+        }
         std::array<std::uint32_t, ParameterLocations> inputs {};
         for (const auto location : sources) {
             inputs[location] = addInterface(spv::StorageClassInput, vertexArrayType);
             decorate(inputs[location], spv::DecorationLocation, location);
         }
-        const auto glOut = addInterface(spv::StorageClassOutput, stageVertexType);
+        const auto glOut = addInterface(spv::StorageClassOutput, perVertexType);
+        std::uint32_t clipOut = 0u;
+        if (clipDistances != 0u) {
+            clipOut = addInterface(spv::StorageClassOutput, clipArrayType);
+            decorate(clipOut, spv::DecorationBuiltIn, spv::BuiltInClipDistance);
+        }
         std::vector<std::uint32_t> passedOutputs;
         for (const auto location : passed) {
             passedOutputs.push_back(addInterface(spv::StorageClassOutput, vec4FloatType));
@@ -282,7 +295,7 @@ public:
         const auto weights = result(spv::OpCompositeConstruct, vec3FloatType, weight(0u), weight(1u), weight(2u));
 
         store(result(spv::OpAccessChain, ptrOutputVec4, glOut, constant(intType, 0u)), load(vec4FloatType, result(spv::OpAccessChain, ptrInputVec4, glIn, index, constant(intType, 0u))));
-        if (clipDistances != 0u) store(result(spv::OpAccessChain, ptrEvaluationOutputClip, glOut, constant(intType, 1u)), load(clipArrayType, result(spv::OpAccessChain, ptrEvaluationInputClip, glIn, index, constant(intType, 1u))));
+        if (clipDistances != 0u) store(clipOut, load(clipArrayType, result(spv::OpAccessChain, ptrEvaluationInputClip, clipIn, index)));
         for (std::size_t i = 0; i < passed.size(); ++i) store(passedOutputs[i], load(vec4FloatType, result(spv::OpAccessChain, ptrInputVec4, inputs[passed[i]], passedFlat[i] ? constant(intType, provokingVertex) : index)));
         if (smooth != 0u) store(smooth, weights);
         if (linear != 0u) store(linear, weights);

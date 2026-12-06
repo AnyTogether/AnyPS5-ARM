@@ -179,7 +179,7 @@ RecompileResult BuildMeshPassthroughVertexShader(const RecompileResult& mesh, co
     std::set<std::uint32_t> locations;
     for (const auto& input : fragment.fragmentParameters) {
         require(input.location < 32 && locations.insert(input.location).second, "invalid fragment parameter location");
-        require(!input.custom, "custom per-vertex interpolation is unsupported");
+        require(!input.custom || !input.perVertex, "custom per-vertex interpolation is unsupported");
         const auto found = std::find(mesh.parameterExports.begin(), mesh.parameterExports.end(), input.sourceLocation);
         parameters.push_back({input.location, static_cast<std::uint32_t>(found - mesh.parameterExports.begin()) + 1u, found == mesh.parameterExports.end()});
     }

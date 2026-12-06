@@ -189,6 +189,8 @@ ShaderStageInputInfo BuildShaderStageInputInfo(ShaderStageKind stage, const Gues
             pixelStorage.mergeDepthStencilTests = merge.depthStencilTests;
         }
         pixelStorage.sampleOrder = pixel.sampleOrder;
+        pixelStorage.fp16UnpackMask = pixel.fp16UnpackMask;
+        pixelStorage.customUnpackModes = pixel.customUnpackModes;
         ShaderStageInputInfo result;
         result.pixel = &pixelStorage;
         return result;
@@ -215,6 +217,8 @@ ShaderStageInputInfo BuildShaderStageInputInfo(ShaderStageKind stage, const Gues
         vertexStorage.pointSize = vertex.pointSize;
         vertexStorage.pointSizeMin = vertex.pointSizeMin;
         vertexStorage.pointSizeMax = vertex.pointSizeMax;
+        vertexStorage.fp16ExportMask = vertex.fp16ExportMask;
+        vertexStorage.customExportModes = vertex.customExportModes;
         vertexStorage.fetchExternal = false;
         vertexStorage.fetchAttribReg = static_cast<int>(vertex.fetchAttribReg);
         vertexStorage.fetchBufferReg = static_cast<int>(vertex.fetchBufferReg);

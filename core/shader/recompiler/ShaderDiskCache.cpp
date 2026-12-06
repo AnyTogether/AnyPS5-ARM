@@ -627,6 +627,8 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.bdaWrites);
     writer.Value(result.layerReplaySafe);
     writer.Value(result.stencilReferenceDword);
+    for (const auto m : result.wantedCustomUnpackModes) writer.Value(m);
+    for (const auto m : result.customExportModes) writer.Value(m);
 }
 
 void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
@@ -704,6 +706,8 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.bdaWrites);
     reader.Value(result.layerReplaySafe);
     reader.Value(result.stencilReferenceDword);
+    for (auto& m : result.wantedCustomUnpackModes) reader.Value(m);
+    for (auto& m : result.customExportModes) reader.Value(m);
     result.variantId = 0;
 }
 

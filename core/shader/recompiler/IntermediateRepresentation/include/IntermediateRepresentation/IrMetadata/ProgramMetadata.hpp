@@ -36,6 +36,8 @@ struct IrProgramMetadata {
     std::uint32_t pixelVertexOrderInputs = 0;
     std::uint32_t pixelFirstVertexInputs = 0;
     bool pixelIteratesSamples = false;
+    bool hostInterpolationOnly = false;
+    std::array<std::uint8_t, 15> wantedCustomUnpackModes{};
     bool barycentricEmulation = false;
     bool barycentricBuiltinsUnnormalized = false;
     bool invalidatesCaches = false;

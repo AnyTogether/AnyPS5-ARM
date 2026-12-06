@@ -386,6 +386,48 @@ std::uint32_t EmitAttributeValue(SpirvEmitterState& state, std::uint32_t attr, s
         state.module.AddFunction(spv::OpBitcast, TypeU32(state), bits, sum);
         return bits;
     }
+    if (StageOf(state) == IrShaderStage::Pixel && !input->perVertex && state.inputInfo.pixel != nullptr && state.inputInfo.pixel->CustomUnpackMode(attr, chan & 3u) != 0u) {
+        const auto customMode = state.inputInfo.pixel->CustomUnpackMode(attr, chan & 3u);
+        const auto* hiInput = SpirvInputBindingForParameter(state, attr + 32u);
+        if (hiInput != nullptr && !hiInput->perVertex) {
+            const auto loVec = state.module.AllocateId();
+            const auto loF = state.module.AllocateId();
+            const auto hiVec = state.module.AllocateId();
+            const auto hiF = state.module.AllocateId();
+            state.module.AddFunction(spv::OpLoad, TypeF32Vector(state, 4u), loVec, input->variableId);
+            state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), loF, loVec, chan & 3u);
+            state.module.AddFunction(spv::OpLoad, TypeF32Vector(state, 4u), hiVec, hiInput->variableId);
+            state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), hiF, hiVec, chan & 3u);
+            const auto minVal = ConstantF32(state, std::bit_cast<std::uint32_t>(customMode == 2u ? -32768.0f : 0.0f));
+            const auto maxVal = ConstantF32(state, std::bit_cast<std::uint32_t>(customMode == 2u ? 32767.0f : 65535.0f));
+            const auto packHalf = [&](std::uint32_t fVal) {
+                const auto rounded = state.module.AllocateId();
+                const auto clamped = state.module.AllocateId();
+                state.module.AddFunction(spv::OpExtInst, TypeF32(state), rounded, GlslStd450(state), GLSLstd450RoundEven, fVal);
+                state.module.AddFunction(spv::OpExtInst, TypeF32(state), clamped, GlslStd450(state), GLSLstd450FClamp, rounded, minVal, maxVal);
+                std::uint32_t uVal = 0u;
+                if (customMode == 2u) {
+                    const auto iVal = state.module.AllocateId();
+                    uVal = state.module.AllocateId();
+                    state.module.AddFunction(spv::OpConvertFToS, TypeI32(state), iVal, clamped);
+                    state.module.AddFunction(spv::OpBitcast, TypeU32(state), uVal, iVal);
+                } else {
+                    uVal = state.module.AllocateId();
+                    state.module.AddFunction(spv::OpConvertFToU, TypeU32(state), uVal, clamped);
+                }
+                const auto masked = state.module.AllocateId();
+                state.module.AddFunction(spv::OpBitwiseAnd, TypeU32(state), masked, uVal, ConstantU32(state, 0xffffu));
+                return masked;
+            };
+            const auto loBits = packHalf(loF);
+            const auto hiBits = packHalf(hiF);
+            const auto hiShifted = state.module.AllocateId();
+            const auto packed = state.module.AllocateId();
+            state.module.AddFunction(spv::OpShiftLeftLogical, TypeU32(state), hiShifted, hiBits, ConstantU32(state, 16u));
+            state.module.AddFunction(spv::OpBitwiseOr, TypeU32(state), packed, loBits, hiShifted);
+            return packed;
+        }
+    }
     const auto vector = state.module.AllocateId();
     const auto component = state.module.AllocateId();
     const auto bits = state.module.AllocateId();
@@ -433,9 +475,30 @@ std::uint32_t EmitInterpolationParameterF16Value(SpirvEmitterState& state, std::
     if (pixel.InputHalfIsDefault(attr, high)) {
         return ConstantF32(state, mode == 2u ? pixel.InputHalfDefaultBits(attr, chan & 3u, high) : 0u);
     }
-    const auto* input = SpirvInputBindingForParameter(state, attr);
-    if (input == nullptr || !input->perVertex) {
-        throw std::runtime_error("16-bit interpolation parameter is not read per vertex");
+    const bool unpacked = pixel.InputIsFp16Unpacked(attr);
+    const auto* input = SpirvInputBindingForParameter(state, unpacked && high ? attr + 32u : attr);
+    if (input == nullptr) {
+        return ConstantF32(state, mode == 2u ? pixel.InputHalfDefaultBits(attr, chan & 3u, high) : 0u);
+    }
+    if (!input->perVertex) {
+        if (mode != 2u) {
+            return ConstantF32(state, 0u);
+        }
+        const auto vector = state.module.AllocateId();
+        const auto component = state.module.AllocateId();
+        state.module.AddFunction(spv::OpLoad, TypeF32Vector(state, 4u), vector, input->variableId);
+        state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), component, vector, chan & 3u);
+        if (unpacked) {
+            return component;
+        }
+        auto bits = state.module.AllocateId();
+        state.module.AddFunction(spv::OpBitcast, TypeU32(state), bits, component);
+        if (high) {
+            const auto shifted = state.module.AllocateId();
+            state.module.AddFunction(spv::OpShiftRightLogical, TypeU32(state), shifted, bits, ConstantU32(state, 16u));
+            bits = shifted;
+        }
+        return EmitF16BitsToF32(state, bits);
     }
     const auto loadVertex = [&](std::uint32_t vertex) {
         const auto pointer = state.module.AllocateId();
@@ -2630,6 +2693,64 @@ void EmitSetAttribute(SpirvValueEmitContext& ctx, const IrValue& inst) {
             const auto selected = Select(state, vectorType, lanes, value, previous);
             state.module.AddFunction(spv::OpStore, shadow, selected);
             state.module.AddFunction(spv::OpStore, variable, selected);
+        } else if (exp.kind == ExportTargetKind::Parameter && state.program.Resources().stage == IrShaderStage::Vertex && state.inputInfo.vertex != nullptr && exp.index < 15u &&
+                   ((((state.inputInfo.vertex->fp16ExportMask >> exp.index) & 1u) != 0u) || state.inputInfo.vertex->SlotHasCustomExport(exp.index))) {
+            const bool isFp16 = ((state.inputInfo.vertex->fp16ExportMask >> exp.index) & 1u) != 0u;
+            ExportInfo hiExp = exp;
+            hiExp.index = exp.index + 16u;
+            const auto hiVar = OutputVariableForExport(state, hiExp);
+            if (hiVar != 0u) {
+                std::array<std::uint32_t, 4> lo{};
+                std::array<std::uint32_t, 4> hi{};
+                for (std::uint32_t c = 0u; c < 4u; ++c) {
+                    const auto compF32 = state.module.AllocateId();
+                    state.module.AddFunction(spv::OpCompositeExtract, TypeF32(state), compF32, value, c);
+                    const auto customMode = state.inputInfo.vertex->CustomExportMode(exp.index, c);
+                    if (customMode == 2u) {
+                        const auto bits = state.module.AllocateId();
+                        const auto signedBits = state.module.AllocateId();
+                        const auto loInt = state.module.AllocateId();
+                        const auto hiInt = state.module.AllocateId();
+                        lo[c] = state.module.AllocateId();
+                        hi[c] = state.module.AllocateId();
+                        state.module.AddFunction(spv::OpBitcast, TypeU32(state), bits, compF32);
+                        state.module.AddFunction(spv::OpBitcast, TypeI32(state), signedBits, bits);
+                        state.module.AddFunction(spv::OpBitFieldSExtract, TypeI32(state), loInt, signedBits, ConstantU32(state, 0u), ConstantU32(state, 16u));
+                        state.module.AddFunction(spv::OpBitFieldSExtract, TypeI32(state), hiInt, signedBits, ConstantU32(state, 16u), ConstantU32(state, 16u));
+                        state.module.AddFunction(spv::OpConvertSToF, TypeF32(state), lo[c], loInt);
+                        state.module.AddFunction(spv::OpConvertSToF, TypeF32(state), hi[c], hiInt);
+                    } else if (customMode == 3u) {
+                        const auto bits = state.module.AllocateId();
+                        const auto loUint = state.module.AllocateId();
+                        const auto hiUint = state.module.AllocateId();
+                        lo[c] = state.module.AllocateId();
+                        hi[c] = state.module.AllocateId();
+                        state.module.AddFunction(spv::OpBitcast, TypeU32(state), bits, compF32);
+                        state.module.AddFunction(spv::OpBitFieldUExtract, TypeU32(state), loUint, bits, ConstantU32(state, 0u), ConstantU32(state, 16u));
+                        state.module.AddFunction(spv::OpBitFieldUExtract, TypeU32(state), hiUint, bits, ConstantU32(state, 16u), ConstantU32(state, 16u));
+                        state.module.AddFunction(spv::OpConvertUToF, TypeF32(state), lo[c], loUint);
+                        state.module.AddFunction(spv::OpConvertUToF, TypeF32(state), hi[c], hiUint);
+                    } else if (isFp16) {
+                        const auto bits = state.module.AllocateId();
+                        const auto shifted = state.module.AllocateId();
+                        state.module.AddFunction(spv::OpBitcast, TypeU32(state), bits, compF32);
+                        lo[c] = EmitF16BitsToF32(state, bits);
+                        state.module.AddFunction(spv::OpShiftRightLogical, TypeU32(state), shifted, bits, ConstantU32(state, 16u));
+                        hi[c] = EmitF16BitsToF32(state, shifted);
+                    } else {
+                        lo[c] = compF32;
+                        hi[c] = ConstantF32(state, 0u);
+                    }
+                }
+                const auto loVec = state.module.AllocateId();
+                const auto hiVec = state.module.AllocateId();
+                state.module.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(state, 4u), loVec, lo[0], lo[1], lo[2], lo[3]);
+                state.module.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(state, 4u), hiVec, hi[0], hi[1], hi[2], hi[3]);
+                state.module.AddFunction(spv::OpStore, variable, loVec);
+                state.module.AddFunction(spv::OpStore, hiVar, hiVec);
+            } else {
+                state.module.AddFunction(spv::OpStore, variable, value);
+            }
         } else {
             state.module.AddFunction(spv::OpStore, variable, value);
         }

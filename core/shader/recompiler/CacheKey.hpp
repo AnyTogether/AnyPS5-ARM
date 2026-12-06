@@ -274,6 +274,8 @@ private:
             append(key, blend.constants);
         }
         append(key, value.sampleOrder);
+        if (value.fp16UnpackMask != 0u) append(key, value.fp16UnpackMask);
+        if (std::ranges::any_of(value.customUnpackModes, [](std::uint8_t m) { return m != 0u; })) append(key, value.customUnpackModes);
     }
 
     static void append(std::vector<std::uint64_t>& key, const ShaderVertexResourceDestination& value) {
@@ -293,6 +295,8 @@ private:
         append(key, std::bit_cast<std::uint32_t>(value.pointSize));
         append(key, std::bit_cast<std::uint32_t>(value.pointSizeMin));
         append(key, std::bit_cast<std::uint32_t>(value.pointSizeMax));
+        if (value.fp16ExportMask != 0u) append(key, value.fp16ExportMask);
+        if (std::ranges::any_of(value.customExportModes, [](std::uint8_t m) { return m != 0u; })) append(key, value.customExportModes);
         if (value.resourcesNum > value.resources.size()) throw std::runtime_error("Shader cache: invalid vertex resource count");
         append(key, value.resourcesNum);
         for (std::uint32_t i = 0; i < value.resourcesNum; ++i) {

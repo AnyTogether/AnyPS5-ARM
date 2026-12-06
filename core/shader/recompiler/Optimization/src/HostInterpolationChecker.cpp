@@ -93,6 +93,11 @@ bool exact(const IrValue& inst, const IrProgram& program, const ShaderPixelInput
         const auto input = inst.Argument(0)->Resolve()->ImmediateU32();
         return pixel.InputIsDefault(input) || (inst.Argument(2)->Resolve()->ImmediateU32() == 2u && (pixel.InputIsFlat(input) || (input < 32u && (firstVertex >> input & 1u) != 0u)));
     }
+    if (inst.Opcode() == IrOpcode::GetInterpolationParameterF16) {
+        const auto input = inst.Argument(0)->Resolve()->ImmediateU32();
+        const bool high = inst.Argument(3)->Resolve()->ImmediateU32() != 0u;
+        return pixel.InputHalfIsDefault(input, high);
+    }
     if (inst.Opcode() != IrOpcode::InterpolateHostP2) return true;
     const auto* partial = partialOf(inst);
     if (partial->Opcode() != IrOpcode::InterpolateHostP1 || !sameParameter(inst, *partial)) return false;

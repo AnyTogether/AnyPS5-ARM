@@ -286,6 +286,8 @@ void CollectPixelInputs(const IrProgram& program, const ShaderPixelInputInfo* pi
     std::array<bool, 32> perVertex {};
     std::array<bool, 32> interpolated {};
     std::array<bool, 32> halfRead {};
+    std::array<bool, 32> halfLowRead {};
+    std::array<bool, 32> halfHighRead {};
     std::array<bool, 32> readsP10 {};
     std::array<bool, 32> readsP20 {};
     const auto flat = [&](std::uint32_t input) {
@@ -295,9 +297,6 @@ void CollectPixelInputs(const IrProgram& program, const ShaderPixelInputInfo* pi
         for (const IrValue* inst : block->Instructions()) {
             if (inst->Opcode() == IrOpcode::GetAttribute) {
                 const auto input = inst->Argument(0)->Resolve()->ImmediateU32();
-                if (IsPixelParameterCustom(*pixel, input)) {
-                    throw std::runtime_error("pixel input " + std::to_string(input) + " passes its vertices through unchanged but is read with v_interp_p1/p2");
-                }
                 read[input] = true;
                 interpolated[input] = true;
             } else if (inst->Opcode() == IrOpcode::GetInterpolationParameter) {
@@ -306,14 +305,16 @@ void CollectPixelInputs(const IrProgram& program, const ShaderPixelInputInfo* pi
                 read[input] = true;
                 readsP10[input] = readsP10[input] || mode == 0u;
                 readsP20[input] = readsP20[input] || mode == 1u;
-                perVertex[input] = perVertex[input] || (readsP10[input] && readsP20[input]) || !flat(input);
+                perVertex[input] = perVertex[input] || (!program.Metadata().hostInterpolationOnly && ((readsP10[input] && readsP20[input]) || !flat(input)));
             } else if (inst->Opcode() == IrOpcode::GetInterpolationParameterF16) {
                 const auto input = inst->Argument(0)->Resolve()->ImmediateU32();
+                const auto mode = inst->Argument(2)->Resolve()->ImmediateU32();
                 const bool high = inst->Argument(3)->Resolve()->ImmediateU32() != 0u;
                 if (!pixel->InputHalfIsDefault(input, high)) {
                     read[input] = true;
-                    perVertex[input] = true;
+                    perVertex[input] = perVertex[input] || (!program.Metadata().hostInterpolationOnly && (mode != 2u || !flat(input)));
                     halfRead[input] = true;
+                    (high ? halfHighRead[input] : halfLowRead[input]) = true;
                 }
             }
         }
@@ -336,10 +337,10 @@ void CollectPixelInputs(const IrProgram& program, const ShaderPixelInputInfo* pi
         const auto slot = pixel->InputSlot(input);
         if (slotInterpolation[slot] == unassigned) {
             slotInterpolation[slot] = interpolation(input);
-        } else if (slotInterpolation[slot] != interpolation(input)) {
+        } else if (slotInterpolation[slot] != interpolation(input) && !metadata.hostInterpolationOnly) {
             slotPerVertex[slot] = true;
         }
-        slotPerVertex[slot] = slotPerVertex[slot] || perVertex[input];
+        slotPerVertex[slot] = slotPerVertex[slot] || (!metadata.hostInterpolationOnly && perVertex[input]);
     }
     bool smooth = false;
     bool noPerspective = false;
@@ -348,6 +349,20 @@ void CollectPixelInputs(const IrProgram& program, const ShaderPixelInputInfo* pi
             continue;
         }
         const bool vertexInput = slotPerVertex[pixel->InputSlot(input)];
+        if (!vertexInput && pixel->InputHasCustomUnpack(input)) {
+            AddInput(info, StageInputKind::Parameter, input, 4, "in_param_" + std::to_string(input), false);
+            AddInput(info, StageInputKind::Parameter, input + 32u, 4, "in_param_" + std::to_string(input) + "_hi", false);
+            continue;
+        }
+        if (!vertexInput && pixel->InputIsFp16Unpacked(input)) {
+            if (halfLowRead[input] || interpolated[input]) {
+                AddInput(info, StageInputKind::Parameter, input, 4, "in_param_" + std::to_string(input), false);
+            }
+            if (halfHighRead[input]) {
+                AddInput(info, StageInputKind::Parameter, input + 32u, 4, "in_param_" + std::to_string(input) + "_hi", false);
+            }
+            continue;
+        }
         AddInput(info, StageInputKind::Parameter, input, 4, "in_param_" + std::to_string(input), vertexInput);
         if (vertexInput && interpolated[input] && !IsPixelParameterFlat(*pixel, input)) {
             (linear(input) ? noPerspective : smooth) = true;
@@ -472,6 +487,16 @@ void CollectBuiltinInputs(const IrProgram& program, ShaderInfo& info) {
 }
 
 void CollectOutputs(const IrProgram& program, ShaderStageInputInfo inputInfo, ShaderInfo& info) {
+    std::uint32_t nativeParamMask = 0u;
+    for (const auto& block : program.Blocks()) {
+        for (const IrValue* inst : block->Instructions()) {
+            if (inst->Opcode() != IrOpcode::SetAttribute) continue;
+            const auto& exportInfo = program.Metadata().exportInfo[inst->Flags<ExportFlags>().index];
+            if (exportInfo.en != 0u && exportInfo.kind == ExportTargetKind::Parameter && exportInfo.index < 32u) {
+                nativeParamMask |= 1u << exportInfo.index;
+            }
+        }
+    }
     for (const auto& block : program.Blocks()) {
         for (const IrValue* inst : block->Instructions()) {
             if (inst->Opcode() != IrOpcode::SetAttribute) {
@@ -526,6 +551,11 @@ void CollectOutputs(const IrProgram& program, ShaderStageInputInfo inputInfo, Sh
                     break;
                 case ExportTargetKind::Parameter:
                     AddOutput(info, StageOutputKind::Parameter, exportInfo.index, exportInfo.index, "out_param_" + std::to_string(exportInfo.index));
+                    if (inputInfo.vertex != nullptr && program.Resources().stage == IrShaderStage::Vertex && exportInfo.index < 15u &&
+                        ((((inputInfo.vertex->fp16ExportMask >> exportInfo.index) & 1u) != 0u) || inputInfo.vertex->SlotHasCustomExport(exportInfo.index)) &&
+                        ((nativeParamMask >> (exportInfo.index + 16u)) & 1u) == 0u) {
+                        AddOutput(info, StageOutputKind::Parameter, exportInfo.index + 16u, exportInfo.index + 16u, "out_param_" + std::to_string(exportInfo.index) + "_hi");
+                    }
                     break;
                 case ExportTargetKind::Mrt:
                     AddOutput(info, StageOutputKind::Mrt, exportInfo.index, exportInfo.index, "out_mrt_" + std::to_string(exportInfo.index));

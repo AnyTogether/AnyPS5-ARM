@@ -399,19 +399,137 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     if (stageKind == ShaderStageKind::Pixel && !translateOptions.fragmentShaderBarycentricEnabled) program.Metadata().barycentricBuiltinsUnnormalized = request.target.fragmentBarycentricBuiltins && !hostInterpolationFirst;
     if (stageKind == ShaderStageKind::Pixel && !translateOptions.fragmentShaderBarycentricEnabled && !HostInterpolationChecker{}.Lower(program, *inputInfo.pixel, request.target.fragmentBarycentricBuiltins && !hostInterpolationFirst, !hostInterpolationFirst)) {
         const auto& capabilities = request.target.supportedCapabilities;
+        const bool hasGeometry = std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityGeometry)) != capabilities.end();
+        const bool hasTessellation = request.target.tessellation.has_value() && std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityTessellation)) != capabilities.end();
+        const auto classifyCustomPacked16 = [&]() -> std::array<std::uint8_t, 15> {
+            std::array<std::uint8_t, 15> empty{};
+            if (hasGeometry || hostInterpolationFirst) return empty;
+            const auto& px = *inputInfo.pixel;
+            std::uint32_t allUsedSlots = 0u;
+            for (std::uint32_t k = 0u; k < px.inputNum && k < 32u; ++k) {
+                if (px.InputIsDefault(k)) continue;
+                allUsedSlots |= 1u << px.InputSlot(k);
+            }
+            std::array<std::uint8_t, 32> nonCustomComps{};
+            for (const auto& blk : program.Blocks()) {
+                for (const auto* ins : blk->Instructions()) {
+                    const auto op = ins->Opcode();
+                    if (op == IrOpcode::GetAttribute || op == IrOpcode::GetInterpolationParameter) {
+                        const auto attr = ins->Argument(0)->Resolve()->ImmediateU32();
+                        const auto comp = ins->Argument(1)->Resolve()->ImmediateU32() & 3u;
+                        if (px.InputIsDefault(attr) || px.InputIsCustom(attr)) continue;
+                        if (op == IrOpcode::GetInterpolationParameter && ins->Argument(2)->Resolve()->ImmediateU32() != 2u) return empty;
+                        const auto slot = px.InputSlot(attr);
+                        if (slot < 32u) nonCustomComps[slot] |= static_cast<std::uint8_t>(1u << comp);
+                    }
+                }
+            }
+            std::array<std::uint8_t, 15> modes{};
+            bool anyMode = false;
+            auto classifyUses = [&](const IrValue* root, std::uint32_t& compMode) -> bool {
+                if (root->Uses().empty()) return true;
+                std::vector<const IrValue*> stack{root};
+                std::size_t visited = 0u;
+                bool sawExtract = false;
+                while (!stack.empty()) {
+                    const IrValue* cur = stack.back();
+                    stack.pop_back();
+                    if (++visited > 64u) return false;
+                    for (const auto& use : cur->OperandUses()) {
+                        const IrValue* user = use.user;
+                        const auto uop = user->Opcode();
+                        if (uop == IrOpcode::Identity) {
+                            stack.push_back(user);
+                            continue;
+                        }
+                        if (uop == IrOpcode::SelectU32) {
+                            if (use.operand == 1u) stack.push_back(user);
+                            continue;
+                        }
+                        if ((uop == IrOpcode::BitFieldSExtract || uop == IrOpcode::BitFieldUExtract) &&
+                            use.operand == 0u &&
+                            user->ArgumentCount() >= 3u &&
+                            user->Argument(1)->Resolve()->HasImmediate() &&
+                            user->Argument(2)->Resolve()->HasImmediate() &&
+                            user->Argument(2)->Resolve()->ImmediateU32() == 16u) {
+                            const auto off = user->Argument(1)->Resolve()->ImmediateU32();
+                            if (off != 0u && off != 16u) return false;
+                            const std::uint32_t m = uop == IrOpcode::BitFieldSExtract ? 2u : 3u;
+                            if (compMode != 0u && compMode != m) return false;
+                            compMode = m;
+                            sawExtract = true;
+                            continue;
+                        }
+                        return false;
+                    }
+                }
+                return sawExtract;
+            };
+            for (const auto& blk : program.Blocks()) {
+                for (const auto* ins : blk->Instructions()) {
+                    const auto op = ins->Opcode();
+                    if (op == IrOpcode::GetInterpolationParameterF16) {
+                        const auto attr = ins->Argument(0)->Resolve()->ImmediateU32();
+                        const bool high = ins->Argument(3)->Resolve()->ImmediateU32() != 0u;
+                        if (!px.InputHalfIsDefault(attr, high)) return empty;
+                    } else if (op == IrOpcode::GetInterpolationParameter) {
+                        const auto attr = ins->Argument(0)->Resolve()->ImmediateU32();
+                        const auto comp = ins->Argument(1)->Resolve()->ImmediateU32() & 3u;
+                        if (px.InputIsDefault(attr) || !px.InputIsCustom(attr)) continue;
+                        const auto slot = px.InputSlot(attr);
+                        if (slot >= 15u || ((allUsedSlots >> (slot + 16u)) & 1u) != 0u) return empty;
+                        if (((nonCustomComps[slot] >> comp) & 1u) != 0u) return empty;
+                        std::uint32_t compMode = (modes[slot] >> (comp * 2u)) & 3u;
+                        if (!classifyUses(ins, compMode)) return empty;
+                        if (compMode != 0u) {
+                            modes[slot] = static_cast<std::uint8_t>((modes[slot] & ~(3u << (comp * 2u))) | (compMode << (comp * 2u)));
+                            anyMode = true;
+                        }
+                    }
+                }
+            }
+            return anyMode ? modes : empty;
+        };
+        const auto needsPerVertex = [&] {
+            for (const auto& blk : program.Blocks()) {
+                for (const auto* ins : blk->Instructions()) {
+                    const auto op = ins->Opcode();
+                    if (op == IrOpcode::GetInterpolationParameter) {
+                        const auto attr = ins->Argument(0)->Resolve()->ImmediateU32();
+                        const auto mode = ins->Argument(2)->Resolve()->ImmediateU32();
+                        if (!inputInfo.pixel->InputIsDefault(attr) && (mode != 2u || inputInfo.pixel->InputIsCustom(attr))) return true;
+                    } else if (op == IrOpcode::GetInterpolationParameterF16) {
+                        const auto attr = ins->Argument(0)->Resolve()->ImmediateU32();
+                        const bool high = ins->Argument(3)->Resolve()->ImmediateU32() != 0u;
+                        if (!inputInfo.pixel->InputHalfIsDefault(attr, high)) return true;
+                    }
+                }
+            }
+            return false;
+        };
+        const auto wantedCustomModes = classifyCustomPacked16();
+        const bool hasWantedCustom = std::ranges::any_of(wantedCustomModes, [](std::uint8_t m) { return m != 0u; });
+        const bool customUnpackSatisfied = hasWantedCustom && inputInfo.pixel->customUnpackModes == wantedCustomModes;
         // Host interpolation first falls back to the device's own barycentrics, which need no geometry stage.
-        if (hostInterpolationFirst || std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityGeometry)) != capabilities.end()) {
+        // Without geometry shaders (MoltenVK), unpack clean packed-16bit custom attributes in the VS+PS for
+        // fast hardware interpolation; only use tessellation for remaining per-vertex shaders.
+        if (customUnpackSatisfied) {
+            translateOptions.hostInterpolationOnly = true;
+            program = translator.Translate(decoded, cfg, translateOptions);
+            program.Metadata().hostInterpolationOnly = true;
+            program.Metadata().wantedCustomUnpackModes = wantedCustomModes;
+            simplify();
+            HostInterpolationChecker{}.ForceLower(program);
+        } else if (hostInterpolationFirst || hasGeometry || (hasTessellation && needsPerVertex())) {
             translateOptions.fragmentShaderBarycentricEnabled = true;
             program = translator.Translate(decoded, cfg, translateOptions);
             program.Metadata().barycentricEmulation = !hostInterpolationFirst;
+            program.Metadata().wantedCustomUnpackModes = wantedCustomModes;
             simplify();
         } else {
-            // Without geometry shaders (MoltenVK) the emulating stage cannot run: keep host interpolation.
-            // The tessellation route (BuildBarycentricTessellationShaders) forwards clip distances as
-            // separate ClipDistance variables, which MoltenVK's shader conversion rejects
-            // ("no member named 'gl_ClipDistance' in 'main0_out'").
             translateOptions.hostInterpolationOnly = true;
             program = translator.Translate(decoded, cfg, translateOptions);
+            program.Metadata().hostInterpolationOnly = true;
             simplify();
             HostInterpolationChecker{}.ForceLower(program);
         }
@@ -1010,6 +1128,10 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         const auto& inputs = program.Info().inputs;
         const auto reads = [&](StageInputKind kind) { return std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) { return input.kind == kind; }); };
         if (program.Metadata().barycentricEmulation) result.barycentricEmulation = {true, reads(StageInputKind::BaryCoordSmooth), reads(StageInputKind::BaryCoordNoPerspective), program.Info().smoothOffsetBarycentrics};
+        result.wantedCustomUnpackModes = program.Metadata().wantedCustomUnpackModes;
+    }
+    if (request.shader.stage == ShaderStage::Vertex && inputInfo.vertex != nullptr) {
+        result.customExportModes = inputInfo.vertex->customExportModes;
     }
     if (request.shader.stage == ShaderStage::Vertex || request.shader.stage == ShaderStage::Local) {
         if (inputInfo.vertex == nullptr) throw std::runtime_error("vertex input metadata is missing");
@@ -1601,6 +1723,8 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         .bdaWrites = artifact.bdaWrites,
         .layerReplaySafe = artifact.layerReplaySafe,
         .stencilReferenceDword = artifact.stencilReferenceDword,
+        .wantedCustomUnpackModes = artifact.wantedCustomUnpackModes,
+        .customExportModes = artifact.customExportModes,
         .variantId = artifact.variantId
     };
     for (const auto reg : variant.bindings.layout.userDataRegisters) {
