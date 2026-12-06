@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
@@ -126,7 +127,6 @@ GuestSamplerResource decodeSamplerResource(std::span<const std::uint32_t> words,
     static_cast<void>(anisoOverride);
     Require(!blendZeroPrt, "guest sampler descriptor uses PRT blend-zero which is not implemented");
     if (mipFilter > 2u) Require(false, "guest sampler descriptor uses an unknown mip filter " + std::to_string(mipFilter));
-    Require(mipFilter != 2u || reductionMode == VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE_EXT, "guest sampler descriptor combines a min or max reduction with a linear mip filter, which is not implemented");
 
     const auto aniso = isAnisoFilter(xyMagFilter) || isAnisoFilter(xyMinFilter);
     auto anisoRatio = 1.0f;
@@ -204,7 +204,10 @@ GuestSamplerResource DecodeSamplerResource(std::span<const std::uint32_t> words,
     try {
         return decodeSamplerResource(words, unnormalizedProven, forceDegammaPaired, integerBorder, tableColor);
     } catch (const std::runtime_error& error) {
-        throw UnrenderableDraw(error.what());
+        if (words.size() != 4) throw UnrenderableDraw(error.what());
+        char suffix[48];
+        std::snprintf(suffix, sizeof(suffix), " (S# %08x %08x %08x %08x)", words[0], words[1], words[2], words[3]);
+        throw UnrenderableDraw(error.what() + std::string(suffix));
     }
 }
 

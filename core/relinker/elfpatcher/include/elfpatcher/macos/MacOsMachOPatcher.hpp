@@ -10,6 +10,8 @@
 
 namespace Elfpatcher::MacOs {
 
+inline constexpr std::uint64_t DefaultFixedBase = 0x400000;
+
 // Writes the guest image as an x86-64 Mach-O executable for macOS (run under Rosetta on Apple
 // silicon). dyld does the dynamic linking: the prx libraries are LC_LOAD_DYLIBs, guest imports are
 // flat-namespace binds to their NID names and RELATIVE relocations are rebases.
