@@ -1191,7 +1191,7 @@ std::vector<ShaderRecompiler::TableCallee> ReadTableCallees(const ShaderRecompil
         try {
             callees.push_back({target, ReadUserDataCallee(target, call.linkRegister, dependencies, true, !split)});
         } catch (const std::exception& error) {
-            if (split) throw std::runtime_error("its target " + hexText(target) + " in the call table at " + hexText(descriptor.Base48()) + ": " + error.what());
+            if (split) throw;
             unlinked.emplace_back(target, error.what());
             continue;
         }

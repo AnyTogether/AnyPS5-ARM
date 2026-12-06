@@ -1053,7 +1053,6 @@ bool PipeReadiness(int descriptor, short events, short& revents) {
 }
 #else
 #ifdef __APPLE__
-constexpr short GuestPollReadBand = 0x80;
 struct UrgentQueue {
     int descriptor;
     ~UrgentQueue() { ::close(descriptor); }

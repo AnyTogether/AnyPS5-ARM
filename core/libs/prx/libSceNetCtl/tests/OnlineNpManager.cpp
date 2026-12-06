@@ -1,6 +1,7 @@
 #include "FakeLauncher.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -22,6 +23,7 @@ int APS5_VABI sceNpGetUserIdByAccountId(std::uint64_t accountId, int* userId);
 int APS5_VABI sceNpGetUserIdByOnlineId(const NpOnlineId* onlineId, int* userId);
 int APS5_VABI sceNpGetAccountId(const NpOnlineId* onlineId, std::uint64_t* accountId);
 int APS5_VABI sceNpCreateRequest(void);
+int APS5_VABI sceNpCreateAsyncRequest(const void* param);
 int APS5_VABI sceNpDeleteRequest(int reqId);
 int APS5_VABI sceNpCheckNpAvailabilityA(int reqId, int userId);
 int APS5_VABI sceNpPollAsync(int reqId, int* result);
@@ -142,7 +144,9 @@ int main() {
         require(sceNpGetUserIdByOnlineId(&theirs, &userId) == UserNotFound, "another handle is not a local user");
         require(sceNpGetAccountId(&mine, &accountId) == 0 && accountId == AccountId, "the handle maps to the account");
 
-        const int request = sceNpCreateRequest();
+        const std::array<std::uint64_t, 3> asyncParameter{0x18u, 0u, 0u};
+        const int request = sceNpCreateAsyncRequest(asyncParameter.data());
+        require(request > 0, "an asynchronous request is created");
         int result = -1;
         require(sceNpCheckNpAvailabilityA(request, InitialUser) == 0, "the network is available to the signed-in user");
         require(sceNpPollAsync(request, &result) == 0 && result == 0, "polling the request reports success");
