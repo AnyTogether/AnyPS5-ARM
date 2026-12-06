@@ -35,6 +35,14 @@ public struct Toolkit: Sendable {
     public var vulkan: URL { root.appendingPathComponent("vulkan") }
     public var patches: URL { root.appendingPathComponent("patches") }
 
+    public static let allocatorLibrary = "libmimalloc.dylib"
+
+    public static func bundledLibraries(in folder: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "prx" || $0.lastPathComponent == allocatorLibrary }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
 }
 
 /// What the launcher records in an installed bundle (Contents/Resources/anyps5-install.json).
@@ -716,7 +724,7 @@ public final class Installer: @unchecked Sendable {
             for (name, state) in try patches.apply(to: eboot) { log("\(game.titleID) patch \(name): \(state)") }
         }
         try fileManager.createSymbolicLink(atPath: macOS.appendingPathComponent("app0").path, withDestinationPath: "../Resources/game/app0")
-        for library in try fileManager.contentsOfDirectory(at: toolkit.libraries, includingPropertiesForKeys: nil) where library.pathExtension == "prx" {
+        for library in try Toolkit.bundledLibraries(in: toolkit.libraries) {
             try fileManager.copyItem(at: library, to: macOS.appendingPathComponent("libs").appendingPathComponent(library.lastPathComponent))
         }
         for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {

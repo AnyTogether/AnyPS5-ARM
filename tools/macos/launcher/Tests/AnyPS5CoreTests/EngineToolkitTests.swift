@@ -88,6 +88,17 @@ final class EngineToolkitTests: XCTestCase {
         XCTAssertNotNil(Toolkit.layoutProblem(at: scratch.appendingPathComponent("nothing")))
     }
 
+    func testAGameCarriesThePrxLibrariesAndTheAllocator() throws {
+        let folder = try FakeToolkit.make(in: scratch)
+        let libraries = folder.appendingPathComponent("libs")
+        try Data("mimalloc".utf8).write(to: libraries.appendingPathComponent(Toolkit.allocatorLibrary))
+        try Data("other".utf8).write(to: libraries.appendingPathComponent("libOther.dylib"))
+        try Data("notes".utf8).write(to: libraries.appendingPathComponent("notes.txt"))
+        XCTAssertEqual(try Toolkit.bundledLibraries(in: libraries).map(\.lastPathComponent), ["libSceAgc.prx", "libSceAudioOut.prx", "libmimalloc.dylib"])
+        try FileManager.default.removeItem(at: libraries.appendingPathComponent(Toolkit.allocatorLibrary))
+        XCTAssertEqual(try Toolkit.bundledLibraries(in: libraries).map(\.lastPathComponent), ["libSceAgc.prx", "libSceAudioOut.prx"])
+    }
+
     /// A folder someone built without version.txt is named by the same fingerprint the build
     /// script writes: sha256 of the relinker, the libraries and the patches, in that order.
     func testAFolderWithoutVersionIsNamedByItsFingerprint() throws {
