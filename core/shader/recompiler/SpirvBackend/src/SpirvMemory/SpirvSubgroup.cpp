@@ -389,7 +389,7 @@ namespace ShaderRecompiler
         if (control == (control & 3u) * 0x55u) {
             const auto broadcast = state.module.AllocateId();
             state.module.AddFunction(spv::OpGroupNonUniformQuadBroadcast, type, broadcast, ConstantU32(state, spv::ScopeSubgroup), value, ConstantU32(state, control & 3u));
-            return broadcast;
+            return EmitConvergentResult(state, type, broadcast);
         }
         const auto quadLane = EmitBinaryU32(state, spv::OpBitwiseAnd, EmitSubgroupLocalInvocationId(state), ConstantU32(state, 3u));
         const auto shift = EmitBinaryU32(state, spv::OpShiftLeftLogical, quadLane, ConstantU32(state, 1u));
@@ -405,7 +405,8 @@ namespace ShaderRecompiler
             const auto term = EmitBinaryU32(state, spv::OpBitwiseAnd, broadcast, picked);
             result = lane == 0u ? term : EmitBinaryU32(state, spv::OpBitwiseOr, result, term);
         }
-        return boolean ? Binary(state, spv::OpINotEqual, TypeBool(state), result, ConstantU32(state, 0u)) : result;
+        const auto stored = EmitConvergentResult(state, u32, result);
+        return boolean ? Binary(state, spv::OpINotEqual, TypeBool(state), stored, ConstantU32(state, 0u)) : stored;
     }
 
     std::uint32_t EmitBallotLaneActiveBool(SpirvEmitterState& state, std::uint32_t ballot, std::uint32_t lane) {
