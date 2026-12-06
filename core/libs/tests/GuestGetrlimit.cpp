@@ -176,7 +176,11 @@ static void LoweredHostLimitIsReported() {
 #else
     rlimit host{};
     Require(getrlimit(RLIMIT_DATA, &host) == 0);
+#ifdef __APPLE__
+    const rlim_t lowered = rlim_t{1} << 42;
+#else
     const rlim_t lowered = rlim_t{1} << 40;
+#endif
     if (host.rlim_max != RLIM_INFINITY && host.rlim_max < lowered) return;
     host.rlim_cur = lowered;
     Require(setrlimit(RLIMIT_DATA, &host) == 0);
