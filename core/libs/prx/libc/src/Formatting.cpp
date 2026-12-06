@@ -861,7 +861,6 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
         std::string buffer;
         const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
         const int result = WriteFormatted(buffer, count, native);
-        if (result < 0) stream->DropFailedUnbufferedWrite();
         stream->SyncStatus();
         return result;
     }
@@ -869,10 +868,18 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
     va_copy(copy, *reinterpret_cast<std::va_list*>(args));
     const int previousError = errno;
     errno = 0;
+#ifdef __APPLE__
+    // macOS's vfprintf, like FreeBSD's, returns EOF whenever the stream's error indicator is set, even
+    // after it wrote everything; the indicator stays set, as glibc and the other writes here leave it.
+    const bool hadError = std::ferror(native) != 0;
+    native->_flags &= static_cast<short>(~__SERR);
     const int result = std::vfprintf(native, format, copy);
+    if (hadError) native->_flags |= __SERR;
+#else
+    const int result = std::vfprintf(native, format, copy);
+#endif
     errno = errno != 0 ? GuestErrnoFromHost_nid_no_patch(errno) : previousError;
     va_end(copy);
-    if (result < 0) stream->DropFailedUnbufferedWrite();
 #endif
     stream->SyncStatus();
     return result;
@@ -1171,7 +1178,6 @@ static int WriteSecure(FileStream* stream, const char* format, const void* args)
         return -1;
     }
     const int result = WriteFormatted(text, count, native);
-    if (result < 0) stream->DropFailedUnbufferedWrite();
     stream->SyncStatus();
     return result;
 }

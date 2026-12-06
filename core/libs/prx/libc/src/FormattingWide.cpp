@@ -535,7 +535,6 @@ int APS5_VABI vfwprintf_nid_postfix(FileStream* stream, const char16_t* format, 
     } catch (const std::exception&) {
         errno = 22;
     }
-    if (result < 0) stream->DropFailedUnbufferedWrite();
     stream->SyncStatus();
     return result;
 }
@@ -566,7 +565,6 @@ int APS5_VABI vfwprintf_s_nid_postfix(FileStream* stream, const char16_t* format
             WriteWideBytes(bytes, GetNativeStream(stream))) result = static_cast<int>(text.size());
     } catch (const std::invalid_argument&) {
     }
-    if (result < 0) stream->DropFailedUnbufferedWrite();
     stream->SyncStatus();
     return result;
 }
