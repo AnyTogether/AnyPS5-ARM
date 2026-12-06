@@ -59,8 +59,8 @@ std::FILE* HostStandardOutputFile_nid_no_patch();
 #endif
 }
 
-static void Require(bool condition, const char* message = "File stream check failed") {
-    if (!condition) throw std::runtime_error(message);
+static void Require(bool condition, const char* message = "File stream check failed", int line = __builtin_LINE()) {
+    if (!condition) throw std::runtime_error(std::string(message) + " at line " + std::to_string(line));
 }
 
 static void CheckWriteFlushErrno(const std::string& base) {

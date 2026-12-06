@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -146,14 +148,34 @@ static void ParkTimesOut() {
 
 static void ShortParksTimeOutOnTime() {
     int address = 0;
+    const double wtfStarted = _ZN3WTF13MonotonicTime3nowEv().m_value;
     const auto started = std::chrono::steady_clock::now();
     for (int round = 0; round < 20; ++round) {
         ParkContext context;
+        const auto parkStarted = std::chrono::steady_clock::now();
         const ParkResult result = Park(&address, context, MonotonicIn(0.002));
+        std::fprintf(stderr, "park %d: %lld us\n", round, static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parkStarted).count()));
         Require(!result.wasUnparked && result.token == 0);
         Require(context.validations == 1 && context.sleeps == 1);
     }
     const auto elapsed = std::chrono::steady_clock::now() - started;
+    {
+        std::mutex mutex;
+        std::condition_variable plain;
+        std::condition_variable_any any;
+        std::unique_lock lock(mutex);
+        const auto plainStart = std::chrono::steady_clock::now();
+        for (int round = 0; round < 20; ++round) plain.wait_for(lock, std::chrono::microseconds(2000));
+        const auto plainElapsed = std::chrono::steady_clock::now() - plainStart;
+        const auto anyStart = std::chrono::steady_clock::now();
+        for (int round = 0; round < 20; ++round) any.wait_for(lock, std::chrono::microseconds(2000));
+        const auto anyElapsed = std::chrono::steady_clock::now() - anyStart;
+        std::fprintf(stderr, "WTF monotonic clock advanced %.6f s over the parks\n", _ZN3WTF13MonotonicTime3nowEv().m_value - wtfStarted);
+        std::fprintf(stderr, "20 parks of 2 ms: %lld us; condition_variable: %lld us; condition_variable_any: %lld us\n",
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()),
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(plainElapsed).count()),
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(anyElapsed).count()));
+    }
     Require(elapsed >= std::chrono::milliseconds(38) && elapsed < std::chrono::milliseconds(200));
 }
 

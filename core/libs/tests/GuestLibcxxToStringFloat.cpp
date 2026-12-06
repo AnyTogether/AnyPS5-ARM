@@ -49,6 +49,8 @@ void Require(bool condition, const char* failure) {
 }
 
 void CheckUnwritable(void* target, float input) {
+    std::fprintf(stderr, "CheckUnwritable %p %a\n", target, static_cast<double>(input));
+    std::fflush(stderr);
     errno = 71;
     bool threw = false;
     try {
