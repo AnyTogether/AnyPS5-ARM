@@ -398,7 +398,7 @@ On Windows, a self-built `libs/` also needs `libgcc_s_seh-1.dll`, `libstdc++-6.d
 
 On Linux and macOS, `APS5_MIMALLOC=1` enables mimalloc. An unset or empty value, `0`, `false`, `off` or `no` disables it. The words are case-insensitive. Other nonempty values enable it. Unset `APS5_MIMALLOC` to disable it on every platform.
 
-On macOS, when mimalloc is enabled, the title starts again at once with `libmimalloc.dylib` from `libs/` loaded and allocates through mimalloc; the self-built `build/core/libs/libs` already contains it. Without the file the title keeps the system allocator and prints nothing.
+On macOS, when mimalloc is enabled, the title starts again at once with `libmimalloc.dylib` from `libs/` loaded and allocates through mimalloc; the self-built `build/core/libs/libs` already contains it, and the launcher copies it into every game it unlocks. A game unlocked before the launcher copied it has no `libs/libmimalloc.dylib`: unlock it again. Without the file the title keeps the system allocator and prints nothing.
 
 On Linux, when mimalloc is enabled, the title starts again at once with `libmimalloc.so` from `libs/` in `LD_PRELOAD` and allocates through mimalloc; the release archives and the self-built `build/core/libs/libs` contain it. Without the file the title keeps the system allocator and prints nothing. A `libs/` path with a space or a colon cannot be listed in `LD_PRELOAD`: the title then prints one line and keeps the system allocator. After the restart `APS5_MIMALLOC` and `LD_PRELOAD` stay set, so the title's own environment and every process it starts carry them. mimalloc keeps more memory than the system allocator: in PPSA21564 about 0.9 GiB less host memory was available with it.
 

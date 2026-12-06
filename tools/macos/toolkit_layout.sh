@@ -7,6 +7,7 @@
 # A toolkit folder holds:
 #     relinker                 the relinker
 #     libs/*.prx               the system libraries every unlocked game carries
+#     libs/libmimalloc.dylib   the allocator a game loads with APS5_MIMALLOC
 #     vulkan/                  the Vulkan loader, MoltenVK (patched) and its driver manifest
 #     patches/*.json           the per-title patches
 #     version.txt              "<release version>-<fingerprint of relinker, libs and patches>"
@@ -31,7 +32,7 @@ make_toolkit() {
     _tk_version="$5"
     mkdir -p "$_tk_out/libs" "$_tk_out/vulkan" "$_tk_out/patches"
     cp "$_tk_build/core/relinker/relinker" "$_tk_out/relinker"
-    cp "$_tk_build"/core/libs/libs/*.prx "$_tk_out/libs/"
+    cp "$_tk_build"/core/libs/libs/*.prx "$_tk_build/core/libs/libs/libmimalloc.dylib" "$_tk_out/libs/"
     cp -L "$_tk_vulkan/lib/libvulkan.1.dylib" "$_tk_vulkan/lib/libMoltenVK.dylib" "$_tk_out/vulkan/"
     chmod u+w "$_tk_out/vulkan/"*.dylib
     python3 "$_tk_root/tools/macos/moltenvk_patches.py" "$_tk_out/vulkan/libMoltenVK.dylib"
