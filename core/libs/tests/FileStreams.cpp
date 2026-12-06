@@ -227,14 +227,7 @@ static void CheckWriteFlushErrno(const std::string& base) {
         Require(errno == 35);
         Require(ferror_nid_postfix(&stream) != 0);
         char readByte = 0;
-        const auto readCount = ::read(fds[0], &readByte, 1);
-        if (readCount != 1 || readByte != testCase.expectedByte) {
-            const int readError = errno;
-            char extra[64]{};
-            const auto more = ::read(fds[0], extra, sizeof(extra) - 1);
-            std::fprintf(stderr, "writer case %d: read %zd byte 0x%02x (errno %d), wanted '%c'; %zd more bytes: %s\n", static_cast<int>(&testCase - writerCases), readCount, static_cast<unsigned char>(readByte), readError, testCase.expectedByte, more, more > 0 ? extra : "");
-        }
-        Require(readCount == 1 && readByte == testCase.expectedByte);
+        Require(::read(fds[0], &readByte, 1) == 1 && readByte == testCase.expectedByte);
         clearerr_nid_postfix(&stream);
         Require(ferror_nid_postfix(&stream) == 0);
         drainPipe();
