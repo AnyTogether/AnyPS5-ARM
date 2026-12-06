@@ -40,8 +40,10 @@ bool SpinUntil(std::chrono::nanoseconds window, TReady&& ready) {
     if (window.count() <= 0) return false;
     const auto until = std::chrono::steady_clock::now() + window;
     do {
-        SpinPause();
-        if (ready()) return true;
+        for (unsigned i = 0; i < 16; ++i) {
+            SpinPause();
+            if (ready()) return true;
+        }
     } while (std::chrono::steady_clock::now() < until);
     return false;
 }
