@@ -5,7 +5,6 @@
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include "prx/libc/src/specifics/x86_64/RegisterContext.cpp"
 #include <cstdio>
-#include <cstdlib>
 
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -840,8 +839,6 @@ _Unwind_Reason_Code PhaseTwo(_Unwind_Context context, _Unwind_Exception* excepti
             return _URC_END_OF_STACK;
         }
         {
-            static const bool traced = std::getenv("APS5_TRACE_UNWIND") != nullptr;
-            if (traced) std::fprintf(stderr, "[unwind] phase 2 pc=%p cfa=%p start=%p lsda=%p personality=%p handler=%d\n", reinterpret_cast<void*>(context.registers[16]), reinterpret_cast<void*>(context.cfa), reinterpret_cast<void*>(frame.start), reinterpret_cast<void*>(frame.lsda), reinterpret_cast<void*>(frame.personality), context.cfa == exception->private_2 ? 1 : 0);
             auto actions = _UA_CLEANUP_PHASE;
             if (exception->private_1) {
                 actions = _Unwind_Action(actions | _UA_FORCE_UNWIND);
@@ -852,7 +849,6 @@ _Unwind_Reason_Code PhaseTwo(_Unwind_Context context, _Unwind_Exception* excepti
             if (frame.personality) {
                 auto result = CallPersonality(frame.personality, actions, exception, &context);
                 if (result == _URC_INSTALL_CONTEXT) {
-                    if (traced) std::fprintf(stderr, "[unwind] phase 2 installs landing pad %p\n", reinterpret_cast<void*>(context.registers[16]));
                     context.registers[7] += context.argumentsSize;
                     LibcRestoreRegisters(context.registers);
                 }
@@ -1071,7 +1067,6 @@ _Unwind_Reason_Code APS5_VABI _Unwind_RaiseException_nid_postfix(_Unwind_Excepti
         if (!LibcUnwind::GetRules(context, frame, rules)) return _URC_END_OF_STACK;
         if (frame.personality) {
             auto result = LibcUnwind::CallPersonality(frame.personality, _UA_SEARCH_PHASE, exception, &context);
-            if (std::getenv("APS5_TRACE_UNWIND") != nullptr) std::fprintf(stderr, "[unwind] phase 1 pc=%p cfa=%p start=%p lsda=%p result=%d\n", reinterpret_cast<void*>(context.registers[16]), reinterpret_cast<void*>(context.cfa), reinterpret_cast<void*>(frame.start), reinterpret_cast<void*>(frame.lsda), static_cast<int>(result));
             if (result == _URC_HANDLER_FOUND) {
                 exception->private_2 = context.cfa;
                 return LibcUnwind::PhaseTwo(start, exception);
