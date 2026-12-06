@@ -13182,6 +13182,18 @@ void verifyPixelQuadPermReads() {
     for (std::size_t index = 0; index < swapLanes.size(); ++index) require(swapLanes[index] == index % 4u, "a quad_perm that reads different lanes did not broadcast every lane of the quad in order");
     const auto uniformLanes = broadcastLanes(compile(uniformQuadPerm, true));
     require(uniformLanes.size() * 4u == swapLanes.size() && std::ranges::all_of(uniformLanes, [](std::uint32_t lane) { return lane == 1u; }), "a quad_perm whose four lanes read lane 1 did not read it with one broadcast per read");
+    for (const auto code : {std::span<const std::uint32_t>(quadPerm), std::span<const std::uint32_t>(quadPermRowMask)}) {
+        const auto& words = compile(code, true).spirv.Words();
+        std::set<std::uint32_t> broadcasts;
+        for (std::size_t cursor = 5; cursor < words.size();) {
+            const auto count = words[cursor] >> 16u;
+            require(count != 0 && count <= words.size() - cursor, "quad perm: truncated SPIR-V instruction");
+            const auto opcode = words[cursor] & 0xffffu;
+            if (opcode == static_cast<std::uint32_t>(spv::OpGroupNonUniformQuadBroadcast)) broadcasts.insert(words[cursor + 2]);
+            if (opcode == static_cast<std::uint32_t>(spv::OpSelect) && count == 6u) require(!broadcasts.contains(words[cursor + 4]) && !broadcasts.contains(words[cursor + 5]), "a pixel quad_perm read selects between quad broadcasts, which a translator may turn into broadcasts that only some lanes run");
+            cursor += count;
+        }
+    }
 }
 
 void verifyCubeDepthCompareMode() {
