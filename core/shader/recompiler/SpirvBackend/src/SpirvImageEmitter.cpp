@@ -2317,6 +2317,7 @@ void EmitSampleOp(SpirvValueEmitContext& ctx, const ImageEmitAccess& access, con
     const auto unclampedLod = (operandMask & spv::ImageOperandsLodMask) != 0u ? operands.back() : 0u;
     std::uint32_t lodClamp = 0;
     std::uint32_t lodViewClamp = 0;
+    std::uint32_t explicitSamplerBias = 0;
     const auto fmax = [&](std::uint32_t left, std::uint32_t right) {
         const auto value = state.module.AllocateId();
         state.module.AddFunction(spv::OpExtInst, TypeF32(state), value, GlslStd450(state), GLSLstd450FMax, left, right);
@@ -2324,7 +2325,10 @@ void EmitSampleOp(SpirvValueEmitContext& ctx, const ImageEmitAccess& access, con
     };
     const auto clampLod = [&](std::uint32_t lod) {
         if (lodClamp != 0u) lod = fmax(lod, lodClamp);
-        if (lodViewClamp != 0u) lod = Select(state, TypeF32(state), Binary(state, spv::OpFOrdGreaterThan, TypeBool(state), lodViewClamp, ZeroF32(state)), fmax(lod, lodViewClamp), lod);
+        if (lodViewClamp != 0u) {
+            const auto adjustedClamp = explicitSamplerBias != 0u ? Binary(state, spv::OpFSub, TypeF32(state), lodViewClamp, explicitSamplerBias) : lodViewClamp;
+            lod = Select(state, TypeF32(state), Binary(state, spv::OpFOrdGreaterThan, TypeBool(state), lodViewClamp, ZeroF32(state)), fmax(lod, adjustedClamp), lod);
+        }
         return lod;
     };
     const bool descriptorClamp = state.shaderImageMinLod && state.program.Info().images.at(mem.resource).table == NoTable;
@@ -2335,6 +2339,9 @@ void EmitSampleOp(SpirvValueEmitContext& ctx, const ImageEmitAccess& access, con
         lodClamp = setup.layout.clamp != NoImageComponent ? AddressF32(ctx, access, setup.layout.clamp) : 0u;
         lodViewClamp = descriptorClamp ? Unary(state, spv::OpBitcast, TypeF32(state), state.module.SpecializationConstant(TypeU32(state), PipelineSpecialization::MinLodBase + mem.resource, 0u)) : 0u;
         if ((operandMask & spv::ImageOperandsLodMask) != 0u) {
+            if (descriptorClamp && state.program.Info().samplers.at(mem.sampler).table == NoTable) {
+                explicitSamplerBias = Unary(state, spv::OpBitcast, TypeF32(state), state.module.SpecializationConstant(TypeU32(state), PipelineSpecialization::SamplerExplicitLodBiasBase + mem.sampler, 0u));
+            }
             operands.back() = clampLod(operands.back());
         } else {
             state.module.EmitCapability(spv::CapabilityMinLod);
