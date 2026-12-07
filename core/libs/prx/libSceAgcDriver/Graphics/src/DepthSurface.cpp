@@ -1426,7 +1426,7 @@ public:
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
     }
 
-    void ApplyHtileCheck(const std::shared_ptr<Buffer>& check) {
+    void ApplyHtileCheck(const std::shared_ptr<Buffer>& check, bool htileStencil) {
         auto* recorder = RecorderFor(context);
         Require(recorder != nullptr, "an HTILE clear checked on the GPU needs a recorder");
         auto& clearPass = htileClearPassFor(context);
@@ -1453,13 +1453,13 @@ public:
         const auto slots = CommandState::DynamicSlots(htileClearDynamicStates);
         const auto drawIndirect = context.Function<PFN_vkCmdDrawIndirect>("vkCmdDrawIndirect");
         recording.BindPipeline(context, pass.depth, slots);
-        recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, target.clearStencil);
-        const float depth = quantizeDepth(target.format, hostFormat, target.clearDepth);
+        recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
+        const float depth = quantizeDepth(target.format, hostFormat, clearDepth);
         context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
         drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
-        if (pass.stencil != VK_NULL_HANDLE && target.htileStencil) {
+        if (pass.stencil != VK_NULL_HANDLE && htileStencil) {
             recording.BindPipeline(context, pass.stencil, slots);
-            recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, target.clearStencil);
+            recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
             context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
             drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
         }
@@ -1467,10 +1467,10 @@ public:
         RecordMemoryBarrier(context, commands, tests, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
         Recorder::CountBarriers(Recorder::CommandClass::Draw, 2);
         written = ++depthWrites;
-        const VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | (target.htileStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+        const VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | (htileStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
         ForgetClear(aspects);
         NoteDepthWork();
-        if (target.htileStencil) MarkStencilStale();
+        if (htileStencil) MarkStencilStale();
     }
 
     bool UnormStencilView(const GuestTextureResource& resource) const {
@@ -3768,6 +3768,7 @@ struct GpuCheckedHtile {
     std::size_t bytes = 0;
     std::uint64_t recorder = 0;
     std::uint64_t writeSerial = 0;
+    std::uint64_t stamp = 0;
 };
 
 std::map<std::uint64_t, GpuCheckedHtile>& gpuCheckedHtiles() {
@@ -3994,12 +3995,12 @@ VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarg
         {
             std::lock_guard lock(htileReadsMutex());
             const auto found = gpuCheckedHtiles().find(target.htileAddress);
-            if (found != gpuCheckedHtiles().end() && found->second.bytes == bytes && found->second.recorder == recorder->Id() && !recorder->WrittenSince(target.htileAddress, bytes, found->second.writeSerial)) return 0;
+            if (found != gpuCheckedHtiles().end() && found->second.bytes == bytes && found->second.recorder == recorder->Id() && found->second.stamp == GuestMemory::NewestStamp(target.htileAddress, bytes) && !recorder->WrittenSince(target.htileAddress, bytes, found->second.writeSerial)) return 0;
         }
         if (const auto* import = HostImportFor(context, target.htileAddress, bytes); import != nullptr && target.htileAddress % 4u == 0) {
             recorder->FlushKeyStoresOverlapping(target.htileAddress, bytes);
             recorder->FlushStoresOverlapping(target.htileAddress, bytes);
-            if (recorder->OpenWriteOverlaps(target.htileAddress, bytes)) recorder->Submit();
+            if (!context.importWritesOrderedInBatch && recorder->OpenWriteOverlaps(target.htileAddress, bytes)) recorder->Submit();
             auto check = std::make_shared<Buffer>(context, static_cast<std::size_t>(TextureDetiler::HtileCheckBytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
             std::memset(check->Bytes().data(), 0, static_cast<std::size_t>(TextureDetiler::HtileCheckBytes));
             const std::uint32_t allAspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -4014,8 +4015,9 @@ VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarg
                 htileReads().erase(target.htileAddress);
                 untrackedHtileScans().erase(target.htileAddress);
                 knownHtiles().erase(target.htileAddress);
-                gpuCheckedHtiles()[target.htileAddress] = {bytes, recorder->Id(), recorder->WriteNoteSerial()};
+                gpuCheckedHtiles()[target.htileAddress] = {bytes, recorder->Id(), recorder->WriteNoteSerial(), GuestMemory::NewestStamp(target.htileAddress, bytes)};
             }
+            if (!context.importWritesOrderedInBatch) recorder->Submit();
             gpuHtileCheckCount().fetch_add(1, std::memory_order_relaxed);
             *gpuCheck = std::move(check);
             return 0;
@@ -4718,7 +4720,7 @@ VkImageView DepthSurfaceViewWithStencilWriteIntent(const Context& context, const
     if (surface->StencilMirrorable()) surface->SyncStencilFromMemory(stencilResource(target));
     surface->TakeStencilStorage();
     surface->ApplyFastClear();
-    if (htileCheck) surface->ApplyHtileCheck(htileCheck);
+    if (htileCheck) surface->ApplyHtileCheck(htileCheck, target.htileStencil);
     if (stencilTested && surface->samplingActive) surface->RequireStencilProven();
     if (drawnDepth != nullptr && drawnDepth != surface) drawnDepth->written = ++depthWrites;
     surface->written = ++depthWrites;
@@ -5459,10 +5461,10 @@ void RequireNoNativeDepthFeedback_nid_no_patch(const Context& context, const Dep
     }
 }
 
-bool ResidentDepthHtileAt(VkDevice device, std::uint64_t address) {
+bool ResidentDepthHtileAt(VkDevice device, std::uint64_t address, std::optional<std::uint64_t> planeAddress) {
     if (address == 0) return false;
     std::lock_guard lock(surfacesMutex());
-    return std::ranges::any_of(surfaces(), [&](const auto& surface) { return surface->active->load(std::memory_order_acquire) && !surface->retired && surface->context.device == device && surface->target.htileAddress == address; });
+    return std::ranges::any_of(surfaces(), [&](const auto& surface) { return surface->active->load(std::memory_order_acquire) && !surface->retired && surface->context.device == device && surface->target.htileAddress == address && (!planeAddress || *planeAddress == surface->target.address || (surface->target.stencilAddress != 0u && *planeAddress == surface->target.stencilAddress)); });
 }
 
 std::uint64_t GpuHtileChecks() {

@@ -4,16 +4,12 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/MultisampleTarget.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "RdnaDecoder/include/RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include <algorithm>
-#include <map>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -30,8 +26,6 @@
 
 namespace AgcDriver::Graphics {
 namespace {
-
-thread_local bool keysAnsweredOnGpu = false;
 
 constexpr std::uint64_t KeyBytes = 256;
 
@@ -550,11 +544,8 @@ DccKeys textureClearKeys(const GuestTextureResource& resource, std::uint64_t gue
     memoized = false;
     if (resource.dccAddress == 0) return DccKeys::Uncompressed;
     DccKeys keys;
-    keysAnsweredOnGpu = false;
-    if (const auto known = WaitForKeyWriters(resource, guestBytes)) {
-        keys = *known;
-        memoized = keysAnsweredOnGpu;
-    } else keys = currentDccKeys(resource.dccAddress, DccKeyBytes(guestBytes), memoized);
+    if (const auto known = WaitForKeyWriters(resource, guestBytes)) keys = *known;
+    else keys = currentDccKeys(resource.dccAddress, DccKeyBytes(guestBytes), memoized);
     if (keys == DccKeys::Uncompressed || (keys == DccKeys::ClearSingle && SingleKeysReadable(resource))) return keys;
     if (DccClearTextureFormat(resource.format) == ResolveTextureFormat(resource.format) && IsConvertedTextureFormat(resource.format) && (keys == DccKeys::Clear0001 || keys == DccKeys::Clear1110 || (keys == DccKeys::Clear1111 && resource.format == static_cast<std::uint32_t>(ShaderRecompiler::IrBufferFormat::Format6E4Float)))) throw std::runtime_error(std::string("AGC graphics: DCC clear code ") + DccKeysName(keys) + " of converted texture format " + std::to_string(resource.format) + " is not implemented");
     std::byte probe[16]{};
@@ -990,110 +981,10 @@ bool DccKeyWritersPending(std::uint64_t metaAddress, std::size_t count) {
     return std::none_of(memo.entries.begin(), memo.entries.end(), [&](const GpuKeyStore& store) { return store.note != 0 && store.begin <= metaAddress && metaAddress + count <= store.end; });
 }
 
-namespace {
-
-struct GpuCheckedKeys {
-    std::size_t count = 0;
-    std::uint64_t recorder = 0;
-    std::uint64_t writeSerial = 0;
-};
-
-std::mutex& gpuCheckedKeysMutex() {
-    static std::mutex mutex;
-    return mutex;
-}
-
-std::map<std::uint64_t, GpuCheckedKeys>& gpuCheckedKeys() {
-    static auto* checked = new std::map<std::uint64_t, GpuCheckedKeys>();
-    return *checked;
-}
-
-std::atomic<std::uint64_t>& gpuKeyCheckCount() {
-    static std::atomic<std::uint64_t> count{0};
-    return count;
-}
-
-bool GpuKeyCheckEnabled() {
-    static const bool enabled = std::getenv("APS5_NO_GPU_KEY_CHECK") == nullptr;
-    return enabled;
-}
-
-bool gpuKeyCheckAvailable(const Recorder& recorder) {
-    const auto& context = recorder.RecordingContext();
-    return GpuKeyCheckEnabled() && context.detiler != nullptr && context.pushDescriptors;
-}
-
-bool gpuKeyCheckLikely(const Recorder& recorder, std::uint64_t metaAddress, std::size_t count) {
-    return gpuKeyCheckAvailable(recorder) && metaAddress % 4u == 0 && count % 4u == 0 && ExistingHostImportFor(recorder.RecordingContext(), metaAddress, count) != nullptr && !MultisampleColorTargetOverlaps(metaAddress, count) && ResidentOwnersOver(metaAddress, count, false) == 0;
-}
-
-bool checkKeysOnGpu(const GuestTextureResource& resource, std::uint64_t guestBytes, Recorder& recorder) {
-    const auto metaAddress = resource.dccAddress;
-    const auto count = static_cast<std::size_t>(guestBytes / KeyBytes);
-    if (!gpuKeyCheckAvailable(recorder) || resource.samples != 1u) return false;
-    if (MultisampleColorTargetOverlaps(metaAddress, count) || MultisampleColorTargetOverlaps(resource.baseAddress, guestBytes)) return false;
-    if (ResidentOwnersOver(metaAddress, count, false) != 0 || ResidentOwnersOver(resource.baseAddress, static_cast<std::size_t>(guestBytes), false) != 0) return false;
-    const auto clearFormat = DccClearTextureFormat(resource.format);
-    if (clearFormat == ResolveTextureFormat(resource.format) && IsConvertedTextureFormat(resource.format)) return false;
-    const auto elementBytes = BytesPerElement(resource.format);
-    if (elementBytes == 0 || elementBytes > 16u || 16u % elementBytes != 0) return false;
-    if (metaAddress % 4u != 0 || count % 4u != 0 || resource.baseAddress % 16u != 0 || guestBytes % 16u != 0) return false;
-    {
-        std::lock_guard lock(gpuCheckedKeysMutex());
-        const auto found = gpuCheckedKeys().find(metaAddress);
-        if (found != gpuCheckedKeys().end() && found->second.count == count && found->second.recorder == recorder.Id() && !recorder.WrittenSince(metaAddress, count, found->second.writeSerial)) {
-            keysAnsweredOnGpu = true;
-            return true;
-        }
-    }
-    const auto& context = recorder.RecordingContext();
-    const auto* keys = HostImportFor(context, metaAddress, count);
-    const auto* texels = keys != nullptr ? HostImportFor(context, resource.baseAddress, static_cast<std::size_t>(guestBytes)) : nullptr;
-    if (keys == nullptr || texels == nullptr) return false;
-    auto check = std::make_shared<Buffer>(context, static_cast<std::size_t>(TextureDetiler::KeyCheckBytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto* words = reinterpret_cast<std::uint32_t*>(check->Bytes().data());
-    std::memset(words, 0, static_cast<std::size_t>(TextureDetiler::KeyCheckBytes));
-    constexpr std::array<DccKeys, 4> codes{DccKeys::Clear0000, DccKeys::Clear0001, DccKeys::Clear1110, DccKeys::Clear1111};
-    for (std::uint32_t code = 0; code < codes.size(); ++code) {
-        std::array<std::byte, 16> pattern{};
-        if (FillDccClear(clearFormat, codes[code], resource.dccAlphaOnMsb, pattern)) {
-            words[1] |= 1u << code;
-            std::memcpy(words + 4u + code * 4u, pattern.data(), pattern.size());
-        }
-    }
-    if (AnyShadowedOverlaps(metaAddress, count)) PublishShadow(metaAddress, count, PublishScope::Whole, PublishReason::Keys);
-    if (AnyShadowedOverlaps(resource.baseAddress, static_cast<std::size_t>(guestBytes))) PublishShadow(resource.baseAddress, static_cast<std::size_t>(guestBytes), PublishScope::Whole, PublishReason::Keys);
-    recorder.FlushKeyStoresOverlapping(metaAddress, count);
-    recorder.FlushStoresOverlapping(metaAddress, count);
-    recorder.FlushStoresOverlapping(resource.baseAddress, static_cast<std::size_t>(guestBytes));
-    if (recorder.OpenWriteOverlaps(metaAddress, count)) recorder.Submit();
-    const auto commands = recorder.Commands();
-    context.detiler->DispatchKeyCheck(commands, keys->buffer, metaAddress - keys->base, count, texels->buffer, resource.baseAddress - texels->base, static_cast<std::size_t>(guestBytes), elementBytes, check->Handle());
-    recorder.Keep(check);
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 2> written{{{metaAddress, metaAddress + count}, {resource.baseAddress, resource.baseAddress + guestBytes}}};
-    recorder.NotePendingWrites(written);
-    GuestMemory::MarkWritten(metaAddress, count);
-    GuestMemory::MarkWritten(resource.baseAddress, static_cast<std::size_t>(guestBytes));
-    {
-        std::lock_guard lock(gpuCheckedKeysMutex());
-        gpuCheckedKeys()[metaAddress] = {count, recorder.Id(), recorder.WriteNoteSerial()};
-    }
-    recorder.Submit();
-    gpuKeyCheckCount().fetch_add(1, std::memory_order_relaxed);
-    keysAnsweredOnGpu = true;
-    return true;
-}
-
-}
-
-std::uint64_t GpuKeyChecks() {
-    return gpuKeyCheckCount().load(std::memory_order_relaxed);
-}
-
 bool DccKeyWriterNeedsSync(std::uint64_t metaAddress, std::size_t count) {
     if (metaAddress == 0 || count == 0 || !GuestMemory::GpuMutex().HeldByThisThread()) return false;
     auto* recorder = Recorder::Active();
-    return recorder != nullptr && recorder->PendingWriteOverlaps(metaAddress, count) && !PendingStoreKeys(*recorder, metaAddress, count).has_value() && !gpuKeyCheckLikely(*recorder, metaAddress, count) && !ResidentDepthHtileAt(recorder->Device(), metaAddress);
+    return recorder != nullptr && recorder->PendingWriteOverlaps(metaAddress, count) && !PendingStoreKeys(*recorder, metaAddress, count).has_value() && !ResidentDepthHtileAt(recorder->Device(), metaAddress);
 }
 
 std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, std::uint64_t guestBytes) {
@@ -1111,7 +1002,7 @@ std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, s
         waits.known.fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
     }
-    if (ResidentDepthHtileAt(recorder->Device(), metaAddress)) {
+    if (ResidentDepthHtileAt(recorder->Device(), metaAddress, resource.baseAddress)) {
         waits.known.fetch_add(1, std::memory_order_relaxed);
         return DccKeys::Uncompressed;
     }
@@ -1119,7 +1010,6 @@ std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, s
         waits.fillsUncompressed.fetch_add(1, std::memory_order_relaxed);
         return DccKeys::Uncompressed;
     }
-    if (checkKeysOnGpu(resource, guestBytes, *recorder)) return DccKeys::Uncompressed;
     waits.synced.fetch_add(1, std::memory_order_relaxed);
     Recorder::CountSync(2);
     recorder->SyncThrough(metaAddress, count);

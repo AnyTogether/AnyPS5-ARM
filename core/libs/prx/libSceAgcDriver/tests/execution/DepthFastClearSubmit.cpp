@@ -348,30 +348,33 @@ void RecordedMaskKeepingZMaskReadsBack(AgcDriver::VulkanDevice& device, const Sh
 void RecordedUnknownHtileClearCheckedOnGpu(AgcDriver::VulkanDevice& device, const Shaders& shaders) {
     const VkStencilOpState writeFive{VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xffu, 0xffu, 5u};
     const VkStencilOpState equalZero{VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_EQUAL, 0xffu, 0u, 0u};
-    for (const bool stencil : {false, true}) {
-        auto& htile = NewBlock();
-        const Surface surface{NewBlock().Address(), stencil ? NewBlock().Address() : 0, htile.Address(), stencil, stencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT};
-        Require(Draw(device, shaders, surface, {.depthWrite = true, .stencilTest = stencil, .stencil = writeFive}) == Covered, "a new depth surface was not cleared to DB_DEPTH_CLEAR (1.0)");
-        Require(Draw(device, shaders, surface, {}) == 0u, "a draw at depth 0.5 passed LESS against the 0.5 written before it");
-        const auto mask = stencil ? 0x0ffu : 0x3ffu;
-        {
-            std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
-            const std::array<std::uint32_t, 4> words{0x010u & mask, 0x0a0u & mask, 0x0c0u & mask, 0x0f0u & mask};
-            Require(device.FillBuffer(htile.Address(), HtileFillBytes, words), "the words of the HTILE mask clear were not recorded on the GPU");
-            device.NoteHtileMask({htile.Address(), HtileFillBytes, mask, 0u});
+    for (const float clearDepth : {1.0f, 0.0f}) {
+        for (const bool stencil : {false, true}) {
+            auto& htile = NewBlock();
+            const Surface surface{NewBlock().Address(), stencil ? NewBlock().Address() : 0, htile.Address(), stencil, stencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT};
+            auto rebound = surface;
+            rebound.clearDepth = clearDepth;
+            const std::string label = std::string(stencil ? "a depth and stencil HTILE" : "a depth HTILE") + (clearDepth == 0.0f ? " rebound with DB_DEPTH_CLEAR 0.0" : " with DB_DEPTH_CLEAR 1.0");
+            Require(Draw(device, shaders, surface, {.depthWrite = true, .stencilTest = stencil, .stencil = writeFive}) == Covered, "a new depth surface was not cleared to DB_DEPTH_CLEAR (1.0)");
+            Require(Draw(device, shaders, surface, {}) == 0u, "a draw at depth 0.5 passed LESS against the 0.5 written before it");
+            const auto mask = stencil ? 0x0ffu : 0x3ffu;
+            {
+                std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
+                const std::array<std::uint32_t, 4> words{0x010u & mask, 0x0a0u & mask, 0x0c0u & mask, 0x0f0u & mask};
+                Require(device.FillBuffer(htile.Address(), HtileFillBytes, words), "the words of the HTILE mask clear were not recorded on the GPU");
+                device.NoteHtileMask({htile.Address(), HtileFillBytes, mask, 0u});
+            }
+            const auto waits = AgcDriver::Graphics::Recorder::ThreadHookWaits();
+            const auto checks = AgcDriver::Graphics::GpuHtileChecks();
+            const auto covered = Draw(device, shaders, rebound, {.depthWrite = true});
+            Require(AgcDriver::Graphics::GpuHtileChecks() != checks, label + ": the bind after an HTILE write the driver cannot predict did not check the HTILE on the GPU");
+            Require(AgcDriver::Graphics::Recorder::ThreadHookWaits() == waits, label + ": the bind after an HTILE write the driver cannot predict waited for the GPU instead of checking the HTILE on it");
+            Require(covered == (clearDepth == 1.0f ? Covered : 0u), label + ": checked on the GPU as cleared, the depth was not cleared to the bind's DB_DEPTH_CLEAR");
+            Require(AllWords(WordsAt(htile, 0), stencil ? 0xfffff3ffu : 0xfffc000fu), label + ": the GPU check of a cleared HTILE did not store it back as expanded");
+            if (clearDepth == 0.0f) Require(Draw(device, shaders, rebound, {.depthWrite = true, .depthCompare = VK_COMPARE_OP_GREATER}) == Covered, label + ": a draw at depth 0.5 failed GREATER against the 0.0 clear");
+            if (stencil) Require(Draw(device, shaders, rebound, {.depthTest = false, .stencilTest = true, .stencil = equalZero}) == Covered, label + ": checked on the GPU as cleared, the stencil was not cleared to 0");
+            Require(Draw(device, shaders, rebound, {}) == 0u, label + ": the depth drawn after the GPU-checked clear was cleared again");
         }
-        const auto waits = AgcDriver::Graphics::Recorder::ThreadHookWaits();
-        const auto checks = AgcDriver::Graphics::GpuHtileChecks();
-        const auto covered = Draw(device, shaders, surface, {.depthWrite = true});
-        if (AgcDriver::Graphics::GpuHtileChecks() == checks) {
-            std::printf("the HTILE clear was no longer pending at the bind; GPU check not exercised\n");
-            continue;
-        }
-        Require(AgcDriver::Graphics::Recorder::ThreadHookWaits() == waits, "the bind after an HTILE write the driver cannot predict waited for the GPU instead of checking the HTILE on it");
-        Require(covered == Covered, stencil ? "a depth and stencil HTILE checked on the GPU as cleared did not clear the depth to DB_DEPTH_CLEAR (1.0)" : "a depth HTILE checked on the GPU as cleared did not clear the depth to DB_DEPTH_CLEAR (1.0)");
-        Require(AllWords(WordsAt(htile, 0), stencil ? 0xfffff3ffu : 0xfffc000fu), "the GPU check of a cleared HTILE did not store it back as expanded");
-        if (stencil) Require(Draw(device, shaders, surface, {.depthTest = false, .stencilTest = true, .stencil = equalZero}) == Covered, "a depth and stencil HTILE checked on the GPU as cleared did not clear the stencil to 0");
-        Require(Draw(device, shaders, surface, {}) == 0u, "the depth drawn after the GPU-checked clear was cleared again");
     }
 }
 
@@ -395,6 +398,11 @@ void DepthHtileIsNotDccKeys(AgcDriver::VulkanDevice& device, const Shaders& shad
     Require(keys.has_value() && *keys == AgcDriver::Graphics::DccKeys::Uncompressed, "a texture whose DCC metadata is a resident depth surface's HTILE was not read as stored");
     Require(AgcDriver::Graphics::Recorder::ThreadHookWaits() == waits, "a texture whose DCC metadata is a resident depth surface's HTILE waited for the GPU writer of the HTILE");
     Require(AgcDriver::Graphics::KeyWaitCounts().known > known, "a texture whose DCC metadata is a resident depth surface's HTILE was not counted as known keys");
+    auto elsewhere = depth;
+    elsewhere.baseAddress = NewBlock().Address();
+    const auto knownElsewhere = AgcDriver::Graphics::KeyWaitCounts().known;
+    AgcDriver::Graphics::WaitForKeyWriters(elsewhere, static_cast<std::uint64_t>(HtileFillBytes) * 256u);
+    Require(AgcDriver::Graphics::KeyWaitCounts().known == knownElsewhere, "a texture at another address whose DCC metadata overlaps a resident depth surface's HTILE was read as that surface's depth");
 }
 
 void RecordHtileWords(const AgcDriver::Graphics::Context& context, AgcDriver::Graphics::Recorder& recorder, const GuestBlock& htile, std::uint32_t word) {

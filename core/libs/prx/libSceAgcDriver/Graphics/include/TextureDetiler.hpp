@@ -69,8 +69,6 @@ namespace AgcDriver::Graphics {
         static constexpr VkDeviceSize HtileCheckBytes = 36;
         static constexpr VkDeviceSize HtileCheckDepthDraw = 4;
         static constexpr VkDeviceSize HtileCheckStencilDraw = 20;
-        static constexpr VkDeviceSize KeyCheckBytes = 80;
-        void DispatchKeyCheck(VkCommandBuffer commands, VkBuffer keys, std::uint64_t keysOffset, std::size_t keyBytes, VkBuffer texels, std::uint64_t texelsOffset, std::size_t texelBytes, std::uint32_t elementBytes, VkBuffer check);
         void DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile, std::uint64_t htileOffset, std::size_t htileBytes, bool stencilInHtile, VkBuffer check);
         void DispatchMultisampleReadback(VkCommandBuffer commands, VkFormat format, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, VkImageView arrayView, std::uint32_t width, std::uint32_t height, std::uint32_t layers, std::uint32_t fragments, std::uint32_t firstElement, std::uint32_t elements);
         void DispatchMultisampleImage(VkCommandBuffer commands, std::uint32_t elementBytes, VkBuffer source, std::uint64_t offset, std::uint64_t bytes, VkImageView arrayView, std::uint32_t width, std::uint32_t height, std::uint32_t layers, std::uint32_t fragments, std::uint32_t firstElement, std::uint32_t elements);
@@ -113,9 +111,6 @@ namespace AgcDriver::Graphics {
         VkDescriptorSetLayout htileCheckDescriptorLayout = VK_NULL_HANDLE;
         VkPipelineLayout htileCheckPipelineLayout = VK_NULL_HANDLE;
         VkPipeline htileCheckPipeline = VK_NULL_HANDLE;
-        VkDescriptorSetLayout keyCheckDescriptorLayout = VK_NULL_HANDLE;
-        VkPipelineLayout keyCheckPipelineLayout = VK_NULL_HANDLE;
-        VkPipeline keyCheckPipeline = VK_NULL_HANDLE;
         VkDescriptorSetLayout imageDescriptorLayout = VK_NULL_HANDLE;
         VkPipelineLayout imagePipelineLayout = VK_NULL_HANDLE;
         VkShaderModule imageModule = VK_NULL_HANDLE;

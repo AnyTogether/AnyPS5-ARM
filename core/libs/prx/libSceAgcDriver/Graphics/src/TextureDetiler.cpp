@@ -7,7 +7,6 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetile_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/CmaskClear_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearCheck_spv.h"
-#include "prx/libSceAgcDriver/Graphics/shaders/DccKeyCheck_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_spv.h"
@@ -187,9 +186,6 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
     htileCheckDescriptorLayout = std::exchange(other.htileCheckDescriptorLayout, VK_NULL_HANDLE);
     htileCheckPipelineLayout = std::exchange(other.htileCheckPipelineLayout, VK_NULL_HANDLE);
     htileCheckPipeline = std::exchange(other.htileCheckPipeline, VK_NULL_HANDLE);
-    keyCheckDescriptorLayout = std::exchange(other.keyCheckDescriptorLayout, VK_NULL_HANDLE);
-    keyCheckPipelineLayout = std::exchange(other.keyCheckPipelineLayout, VK_NULL_HANDLE);
-    keyCheckPipeline = std::exchange(other.keyCheckPipeline, VK_NULL_HANDLE);
     imageDescriptorLayout = std::exchange(other.imageDescriptorLayout, VK_NULL_HANDLE);
     imagePipelineLayout = std::exchange(other.imagePipelineLayout, VK_NULL_HANDLE);
     imageModule = std::exchange(other.imageModule, VK_NULL_HANDLE);
@@ -222,9 +218,6 @@ void TextureDetiler::release() noexcept {
     if (htileCheckPipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, htileCheckPipeline, nullptr);
     if (htileCheckPipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, htileCheckPipelineLayout, nullptr);
     if (htileCheckDescriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, htileCheckDescriptorLayout, nullptr);
-    if (keyCheckPipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, keyCheckPipeline, nullptr);
-    if (keyCheckPipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, keyCheckPipelineLayout, nullptr);
-    if (keyCheckDescriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, keyCheckDescriptorLayout, nullptr);
     for (const auto pool : descriptorSets.pools) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
     for (const auto pool : imageDescriptorSets.pools) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (imageModule) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, imageModule, nullptr);
@@ -545,86 +538,6 @@ void TextureDetiler::DispatchCmaskClear(VkCommandBuffer commands, VkBuffer cmask
     barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, anyAccess);
     context.Resolved(&DeviceFunctions::cmdFillBuffer, "vkCmdFillBuffer")(commands, cmask, cmaskOffset, cmaskBytes, 0xffffffffu);
     barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, anyAccess);
-}
-
-void TextureDetiler::DispatchKeyCheck(VkCommandBuffer commands, VkBuffer keys, std::uint64_t keysOffset, std::size_t keyBytes, VkBuffer texels, std::uint64_t texelsOffset, std::size_t texelBytes, std::uint32_t elementBytes, VkBuffer check) {
-    Require(commands != VK_NULL_HANDLE && keys != VK_NULL_HANDLE && texels != VK_NULL_HANDLE && check != VK_NULL_HANDLE, "a DCC key check needs a command buffer, the key and texel buffers and the check buffer");
-    Require(keysOffset % 4 == 0 && keyBytes % 4 == 0 && keyBytes != 0 && texelsOffset % 16 == 0 && texelBytes % 16 == 0, "a DCC key check needs word-aligned keys and 16-byte aligned texels");
-    Require(elementBytes != 0 && 16u % elementBytes == 0, "a DCC key check needs an element size that divides 16 bytes");
-    Require(context.pushDescriptors, "a DCC key check needs push descriptors");
-    if (keyCheckPipeline == VK_NULL_HANDLE) {
-        std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
-        for (std::uint32_t index = 0; index < bindings.size(); ++index) {
-            bindings[index].binding = index;
-            bindings[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            bindings[index].descriptorCount = 1;
-            bindings[index].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        layoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-        layoutInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
-        layoutInfo.pBindings = bindings.data();
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &layoutInfo, nullptr, &keyCheckDescriptorLayout), "vkCreateDescriptorSetLayout DCC key check");
-        const VkPushConstantRange pushRange{VK_SHADER_STAGE_COMPUTE_BIT, 0, 6 * sizeof(std::uint32_t)};
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pipelineLayoutInfo.setLayoutCount = 1;
-        pipelineLayoutInfo.pSetLayouts = &keyCheckDescriptorLayout;
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &pushRange;
-        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &keyCheckPipelineLayout), "vkCreatePipelineLayout DCC key check");
-        VkShaderModule checkModule = CreateShaderModule(context, DCC_KEY_CHECK_SPV, sizeof(DCC_KEY_CHECK_SPV), "vkCreateShaderModule DCC key check");
-        VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        pipelineInfo.stage.module = checkModule;
-        pipelineInfo.stage.pName = "main";
-        pipelineInfo.layout = keyCheckPipelineLayout;
-        VkResult created;
-        {
-            auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &pipelineInfo, nullptr, &keyCheckPipeline);
-        }
-        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, checkModule, nullptr);
-        Check(created, "vkCreateComputePipelines DCC key check");
-    }
-    const auto alignment = std::max<VkDeviceSize>(context.limits.minStorageBufferOffsetAlignment, 4);
-    const auto keysDescriptor = keysOffset - keysOffset % alignment;
-    const auto keysBase = keysOffset - keysDescriptor;
-    const auto texelsDescriptor = texelsOffset - texelsOffset % alignment;
-    const auto texelsBase = texelsOffset - texelsDescriptor;
-    const VkDescriptorBufferInfo keysInfo{keys, keysDescriptor, keysBase + keyBytes};
-    const VkDescriptorBufferInfo texelsInfo{texels, texelsDescriptor, texelsBase + texelBytes};
-    const VkDescriptorBufferInfo checkInfo{check, 0, KeyCheckBytes};
-    std::array<VkWriteDescriptorSet, 3> writes{};
-    for (std::uint32_t index = 0; index < writes.size(); ++index) {
-        writes[index].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[index].dstBinding = index;
-        writes[index].descriptorCount = 1;
-        writes[index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    }
-    writes[0].pBufferInfo = &keysInfo;
-    writes[1].pBufferInfo = &texelsInfo;
-    writes[2].pBufferInfo = &checkInfo;
-    const auto barrier = [&](VkPipelineStageFlags source, VkPipelineStageFlags destination, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
-        VkMemoryBarrier memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        memory.srcAccessMask = sourceAccess;
-        memory.dstAccessMask = destinationAccess;
-        context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier")(commands, source, destination, 0, 1, &memory, 0, nullptr, 0, nullptr);
-    };
-    constexpr VkAccessFlags anyWrite = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
-    constexpr VkAccessFlags anyAccess = anyWrite | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_HOST_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-    barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, anyWrite, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    context.BindComputePipeline(commands, keyCheckPipeline);
-    context.Function<PFN_vkCmdPushDescriptorSetKHR>("vkCmdPushDescriptorSetKHR")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, keyCheckPipelineLayout, 0, static_cast<std::uint32_t>(writes.size()), writes.data());
-    const auto keyWords = static_cast<std::uint32_t>(keyBytes / 4u);
-    const auto texelWords = static_cast<std::uint32_t>(texelBytes / 4u);
-    const auto groups = std::min<std::uint32_t>(1024u, std::max<std::uint32_t>(1u, (std::max(keyWords, texelWords) + 63u) / 64u));
-    for (std::uint32_t apply = 0; apply < 2u; ++apply) {
-        const std::array<std::uint32_t, 6> push{static_cast<std::uint32_t>(keysBase / 4u), keyWords, static_cast<std::uint32_t>(texelsBase / 4u), texelWords, apply, elementBytes};
-        context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, keyCheckPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push.data());
-        context.Resolved(&DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, apply == 0u ? std::min<std::uint32_t>(1024u, (keyWords + 63u) / 64u) : groups, 1, 1);
-        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, apply == 0u ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, apply == 0u ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT : anyAccess);
-    }
 }
 
 void TextureDetiler::DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile, std::uint64_t htileOffset, std::size_t htileBytes, bool stencilInHtile, VkBuffer check) {

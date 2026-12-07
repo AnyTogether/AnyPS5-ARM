@@ -90,7 +90,6 @@ DccKeyProof PendingKeyProof(const GuestTextureResource& resource, std::uint64_t 
 bool PendingKeyProofHolds(const GuestTextureResource& resource, std::uint64_t guestBytes, const DccKeyProof& proof);
 bool KeyFastPath();
 bool SingleKeysReadable(const GuestTextureResource& resource);
-std::uint64_t GpuKeyChecks();
 bool ReadSingleElement(const GuestTextureResource& resource, std::span<std::byte> element);
 struct DccSingleProof {
     std::uint64_t address = 0;
