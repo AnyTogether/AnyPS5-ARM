@@ -213,7 +213,7 @@ add_custom_command(
         VERBATIM
 )
 
-foreach(agcHtileClearShader IN ITEMS "HtileClearCheck;comp;HTILE_CLEAR_CHECK_SPV" "HtileClearApply;frag;HTILE_CLEAR_APPLY_SPV")
+foreach(agcHtileClearShader IN ITEMS "HtileClearCheck;comp;HTILE_CLEAR_CHECK_SPV" "HtileClearApply;frag;HTILE_CLEAR_APPLY_SPV" "DccKeyCheck;comp;DCC_KEY_CHECK_SPV")
     list(GET agcHtileClearShader 0 agcHtileClearName)
     list(GET agcHtileClearShader 1 agcHtileClearExtension)
     list(GET agcHtileClearShader 2 agcHtileClearSymbol)

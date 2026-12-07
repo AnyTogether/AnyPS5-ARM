@@ -179,13 +179,14 @@ void RunLockedSync(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
     RecordKeyCopy(device, scenario);
     const auto sample = Compile(device, SampleSecondTexelCode, scenario.sampleData);
     const auto waits = AgcDriver::Graphics::KeyWaitCounts();
+    const auto checks = AgcDriver::Graphics::GpuKeyChecks();
     {
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         device.Dispatch(sample, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(SampleSecondTexelCode.data()));
         device.WaitIdle();
     }
     const auto after = AgcDriver::Graphics::KeyWaitCounts();
-    Require(after.synced > waits.synced, "a dispatch built under the GPU mutex did not wait for the kernel that copies data over the keys");
+    Require(after.synced > waits.synced || AgcDriver::Graphics::GpuKeyChecks() > checks, "a dispatch built under the GPU mutex neither waited for the kernel that copies data over the keys nor checked the keys on the GPU");
     RequireSampledClear(scenario, "a dispatch built under the GPU mutex");
 }
 
@@ -198,14 +199,18 @@ void RunPresync(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
     auto prepared = device.PrepareDispatch(sample, {}, Threads, reinterpret_cast<std::uintptr_t>(SampleSecondTexelCode.data()));
     const auto stageA = AgcDriver::VulkanDevice::PresyncCounts();
     Require(stageA.keyChecks > presyncs.keyChecks, "stage A did not list the DCC keys of the sampled texture for the pre-sync");
-    Require(stageA.keyWaits == presyncs.keyWaits + 1 && stageA.presyncs == presyncs.presyncs + 1, "stage A did not wait for the kernel that copies data over the keys before the GPU mutex");
+    const auto checks = AgcDriver::Graphics::GpuKeyChecks();
+    const bool presynced = stageA.keyWaits == presyncs.keyWaits + 1 && stageA.presyncs == presyncs.presyncs + 1;
+    Require(presynced || (stageA.keyWaits == presyncs.keyWaits && stageA.presyncs == presyncs.presyncs), "stage A waited for the key writer a wrong number of times");
     {
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         device.Dispatch(sample, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(SampleSecondTexelCode.data()), std::move(prepared));
         device.WaitIdle();
     }
     const auto after = AgcDriver::Graphics::KeyWaitCounts();
-    Require(after.synced == waits.synced, "the dispatch waited for the key writer under the GPU mutex after the pre-sync waited for it");
+    const bool checked = AgcDriver::Graphics::GpuKeyChecks() > checks;
+    Require(presynced != checked, presynced ? "stage A waited for the kernel that copies data over the keys and the dispatch still checked them on the GPU" : "stage A neither waited for the kernel that copies data over the keys before the GPU mutex nor left them to a GPU check");
+    Require(after.synced == waits.synced, "the dispatch waited for the key writer under the GPU mutex after the pre-sync or the GPU check took care of it");
     RequireSampledClear(scenario, "a dispatch whose keys were pre-synced");
 }
 
@@ -309,6 +314,7 @@ void RunOneKeyReadPerLookup(AgcDriver::VulkanDevice& device, const Scenario& sce
 void RunNoWriter(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
     const auto sample = Compile(device, SampleSecondTexelCode, scenario.sampleData);
     const auto proofs = AgcDriver::Graphics::SampledLookupKeyProofs();
+    const auto scans = AgcDriver::Graphics::SampledLookupKeyScans();
     const auto before = AgcDriver::VulkanDevice::PresyncCounts();
     Require(!AgcDriver::Graphics::DccKeyWritersPending(AddressOf(scenario.keys), KeyBytes), "the idle device still reports a pending key writer");
     auto prepared = device.PrepareDispatch(sample, {}, Threads, reinterpret_cast<std::uintptr_t>(SampleSecondTexelCode.data()));
@@ -322,7 +328,7 @@ void RunNoWriter(AgcDriver::VulkanDevice& device, const Scenario& scenario) {
         std::puts("skipped, the sampled keys are outside the write watch: a proof cannot survive the lookup");
         return;
     }
-    Require(AgcDriver::Graphics::SampledLookupKeyProofs() > proofs, "a repeated lookup with nothing written rescanned its sampled DCC keys");
+    Require(AgcDriver::Graphics::SampledLookupKeyProofs() > proofs || AgcDriver::Graphics::SampledLookupKeyScans() == scans, "a repeated lookup with nothing written rescanned its sampled DCC keys");
 }
 
 void RunView(AgcDriver::VulkanDevice& device, const Scenario& scenario) {

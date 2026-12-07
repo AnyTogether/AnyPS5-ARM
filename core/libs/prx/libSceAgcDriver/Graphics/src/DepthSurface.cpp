@@ -3766,7 +3766,7 @@ std::optional<UntrackedHtileStamp> untrackedHtileStamp(const Recorder* recorder,
 
 struct GpuCheckedHtile {
     std::size_t bytes = 0;
-    const void* recorder = nullptr;
+    std::uint64_t recorder = 0;
     std::uint64_t writeSerial = 0;
 };
 
@@ -3994,7 +3994,7 @@ VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarg
         {
             std::lock_guard lock(htileReadsMutex());
             const auto found = gpuCheckedHtiles().find(target.htileAddress);
-            if (found != gpuCheckedHtiles().end() && found->second.bytes == bytes && found->second.recorder == recorder && !recorder->WrittenSince(target.htileAddress, bytes, found->second.writeSerial)) return 0;
+            if (found != gpuCheckedHtiles().end() && found->second.bytes == bytes && found->second.recorder == recorder->Id() && !recorder->WrittenSince(target.htileAddress, bytes, found->second.writeSerial)) return 0;
         }
         if (const auto* import = HostImportFor(context, target.htileAddress, bytes); import != nullptr && target.htileAddress % 4u == 0) {
             recorder->FlushKeyStoresOverlapping(target.htileAddress, bytes);
@@ -4014,7 +4014,7 @@ VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarg
                 htileReads().erase(target.htileAddress);
                 untrackedHtileScans().erase(target.htileAddress);
                 knownHtiles().erase(target.htileAddress);
-                gpuCheckedHtiles()[target.htileAddress] = {bytes, recorder, recorder->WriteNoteSerial()};
+                gpuCheckedHtiles()[target.htileAddress] = {bytes, recorder->Id(), recorder->WriteNoteSerial()};
             }
             gpuHtileCheckCount().fetch_add(1, std::memory_order_relaxed);
             *gpuCheck = std::move(check);
