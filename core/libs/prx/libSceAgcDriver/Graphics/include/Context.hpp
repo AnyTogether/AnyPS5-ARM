@@ -355,6 +355,7 @@ struct Context {
     bool demoteToHelperInvocation = false;
     bool earlyFragmentSampleMaskTestBeforeSampleCounting = false;
     bool staticSampleMaskStopsShading = true;
+    bool importWritesOrderedInBatch = true;
     bool fmaFloat16 = false;
     bool primitiveListRestart = false;
     bool imageViewMinLod = false;

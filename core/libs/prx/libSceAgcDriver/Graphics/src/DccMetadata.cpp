@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/UnitShadow.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -983,7 +984,7 @@ bool DccKeyWritersPending(std::uint64_t metaAddress, std::size_t count) {
 bool DccKeyWriterNeedsSync(std::uint64_t metaAddress, std::size_t count) {
     if (metaAddress == 0 || count == 0 || !GuestMemory::GpuMutex().HeldByThisThread()) return false;
     auto* recorder = Recorder::Active();
-    return recorder != nullptr && recorder->PendingWriteOverlaps(metaAddress, count) && !PendingStoreKeys(*recorder, metaAddress, count).has_value();
+    return recorder != nullptr && recorder->PendingWriteOverlaps(metaAddress, count) && !PendingStoreKeys(*recorder, metaAddress, count).has_value() && !ResidentDepthHtileAt(recorder->Device(), metaAddress);
 }
 
 std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, std::uint64_t guestBytes) {
@@ -1000,6 +1001,10 @@ std::optional<DccKeys> WaitForKeyWriters(const GuestTextureResource& resource, s
     if (PendingStoreKeys(*recorder, metaAddress, count).has_value()) {
         waits.known.fetch_add(1, std::memory_order_relaxed);
         return std::nullopt;
+    }
+    if (ResidentDepthHtileAt(recorder->Device(), metaAddress, resource.baseAddress)) {
+        waits.known.fetch_add(1, std::memory_order_relaxed);
+        return DccKeys::Uncompressed;
     }
     if (PendingFillsLeaveUncompressed(*recorder, resource, count)) {
         waits.fillsUncompressed.fetch_add(1, std::memory_order_relaxed);
