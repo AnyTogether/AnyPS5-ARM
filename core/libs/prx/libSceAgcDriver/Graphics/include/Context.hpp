@@ -254,6 +254,7 @@ struct Context {
     bool hostPointerImport = true;
     bool dmaBufImport = false;
     bool readTrapsOverHostPointerImports = false;
+    std::uint32_t timestampPoolLimit = 0;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
     bool sparseResidencyAliased = false;

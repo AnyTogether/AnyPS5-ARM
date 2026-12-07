@@ -1577,7 +1577,10 @@ Recorder::~Recorder() {
     spare.clear();
     for (auto prologue : sparePrologues) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &prologue);
     sparePrologues.clear();
-    for (const auto pool : sparePools) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
+    for (const auto pool : sparePools) {
+        context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, pool, nullptr);
+        ReturnTimestampPool();
+    }
     sparePools.clear();
     // Sync() above waited for every batch, so no submission still signals the timeline.
     if (timeline != VK_NULL_HANDLE) context.Function<PFN_vkDestroySemaphore>("vkDestroySemaphore")(context.device, timeline, nullptr);
@@ -2682,6 +2685,8 @@ std::atomic<std::uint64_t> settledFrames{0};
 std::atomic<std::uint64_t> settledFrameBusyNs{0};
 std::atomic<bool> batchStampsRequested{false};
 std::atomic<std::uint64_t> timingDropped{0};
+std::atomic<std::uint32_t> liveTimestampPools{0};
+std::atomic<std::uint64_t> timingPoolsRefused{0};
 struct TimingTotals { std::uint64_t count = 0; double ms = 0; std::uint64_t bytes = 0; };
 AgcDriver::Mutex timingMutex;
 std::map<std::uint64_t, TimingTotals> timingByKey;
@@ -2743,6 +2748,22 @@ void reportBarriers() {
 bool Recorder::GpuTimingEnabled() {
     static const bool enabled = std::getenv("APS5_PROFILE_GPU") != nullptr;
     return enabled;
+}
+
+bool Recorder::TakeTimestampPool(std::uint32_t limit) {
+    auto live = liveTimestampPools.load(std::memory_order_relaxed);
+    do {
+        if (limit != 0 && live >= limit) return false;
+    } while (!liveTimestampPools.compare_exchange_weak(live, live + 1, std::memory_order_relaxed));
+    return true;
+}
+
+void Recorder::ReturnTimestampPool() {
+    liveTimestampPools.fetch_sub(1, std::memory_order_relaxed);
+}
+
+std::uint32_t Recorder::LiveTimestampPools() {
+    return liveTimestampPools.load(std::memory_order_relaxed);
 }
 
 bool Recorder::BatchStampsEnabled() {
@@ -2912,11 +2933,16 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key) {
             open->queries = sparePools.back();
             sparePools.pop_back();
         } else {
+            if (!TakeTimestampPool(context.timestampPoolLimit)) {
+                timingPoolsRefused.fetch_add(1, std::memory_order_relaxed);
+                return NoTiming;
+            }
             VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             info.queryType = VK_QUERY_TYPE_TIMESTAMP;
             info.queryCount = queryCount;
             if (context.Function<PFN_vkCreateQueryPool>("vkCreateQueryPool")(context.device, &info, nullptr, &open->queries) != VK_SUCCESS) {
                 open->queries = VK_NULL_HANDLE;
+                ReturnTimestampPool();
                 return NoTiming;
             }
         }
@@ -3789,7 +3815,7 @@ void Recorder::readGpuTiming(Batch& batch) {
     }
     std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
     // The first field stays the program sum: the measure scripts match on it.
-    AgcDriver::ProfilePrint_nid_no_patch("[gputime] %.0f ms of GPU time in %llu batches over 10 s (batch %.0f ms first to last command; classes %.0f ms, all ranges %.0f ms, untimed %.0f ms outside every range; %llu presents; %llu ranges dropped at the %u cap); by program:", timingProgramMs, static_cast<unsigned long long>(timingBatches), timingBatchMs, timingClassMs, timingUnionMs, timingBatchMs - timingUnionMs, static_cast<unsigned long long>(presents), static_cast<unsigned long long>(timingDropped.exchange(0, std::memory_order_relaxed)), MaxTimedRanges);
+    AgcDriver::ProfilePrint_nid_no_patch("[gputime] %.0f ms of GPU time in %llu batches over 10 s (batch %.0f ms first to last command; classes %.0f ms, all ranges %.0f ms, untimed %.0f ms outside every range; %llu presents; %llu ranges dropped at the %u cap; %llu batches untimed at the timestamp pool limit); by program:", timingProgramMs, static_cast<unsigned long long>(timingBatches), timingBatchMs, timingClassMs, timingUnionMs, timingBatchMs - timingUnionMs, static_cast<unsigned long long>(presents), static_cast<unsigned long long>(timingDropped.exchange(0, std::memory_order_relaxed)), MaxTimedRanges, static_cast<unsigned long long>(timingPoolsRefused.exchange(0, std::memory_order_relaxed)));
     for (std::size_t i = 0; i < hot.size() && i < 12; ++i) AgcDriver::ProfilePrint_nid_no_patch(" %s x%llu %.0fms", Recorder::TimingKeyLabel(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.count), hot[i].second.ms);
     AgcDriver::ProfilePrint_nid_no_patch("; by class:%s\n", classes.c_str());
     timingByKey.clear();
@@ -5832,7 +5858,10 @@ void Recorder::release(Batch& batch) noexcept {
             } catch (...) {
             }
         }
-        if (batch.queries != VK_NULL_HANDLE) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.queries, nullptr);
+        if (batch.queries != VK_NULL_HANDLE) {
+            context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.queries, nullptr);
+            ReturnTimestampPool();
+        }
     }
     batch.queries = VK_NULL_HANDLE;
     if (batch.samples != VK_NULL_HANDLE && batch.samplePool == nullptr) context.Function<PFN_vkDestroyQueryPool>("vkDestroyQueryPool")(context.device, batch.samples, nullptr);
