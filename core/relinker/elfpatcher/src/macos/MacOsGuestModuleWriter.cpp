@@ -81,7 +81,7 @@ std::vector<std::uint8_t> GuestModuleWriter::WriteMacOs(const Relinker::GuestIma
                 } else {
                     image.WritePointer(target, 0);
                     // __tls_get_addr comes from libkernel unless a guest module provides one.
-                    const auto name = guest.UsePlatformTlsResolver && symbol.Name == "vNe1w4diLCs" ? std::string("Aps5GuestTlsGetAddr_nid_no_patch") : DynamicName(guest, symbolIndex);
+                    const auto name = guest.PlatformTlsResolverImports.contains(symbolIndex) ? std::string("Aps5GuestTlsGetAddr_nid_no_patch") : DynamicName(guest, symbolIndex);
                     const bool weak = (symbol.Info >> 4) == 2;
                     const bool fallback = !weak && (type == 7 || (type == 6 && (symbol.Info & 15) == 2)) && addend == 0 && !name.empty();
                     input.Binds.push_back({"_" + name, rva, static_cast<std::int64_t>(addend), weak || fallback});

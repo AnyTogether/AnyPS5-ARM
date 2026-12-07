@@ -11,6 +11,7 @@
 namespace Agc::Display {
 
 std::uint32_t* WriteFlip(CommandBuffer* buf, std::uint32_t videoOutHandle, std::int32_t displayBufferIndex, std::uint32_t flipMode, std::int64_t flipArg, const char* function) {
+    if (buf != nullptr && !AgcDriverVideoOutputRegistered_nid_postfix(videoOutHandle)) return nullptr;
     auto* packet = Agc::Command::Allocate(buf, AgcDriver::FlipPacketWords, function);
     packet[0] = AgcDriver::FlipPacketHeader;
     packet[1] = videoOutHandle;

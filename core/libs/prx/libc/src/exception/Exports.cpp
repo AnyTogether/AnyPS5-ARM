@@ -85,3 +85,36 @@ void* NativeInitPrimaryException(void* object, std::type_info* type, void (*dest
 }
 }
 #endif
+
+#ifdef __APPLE__
+static_assert(LibcException::PrimaryClass == 0x414e5950432b2b00);
+
+extern "C" void* LibcSystemUnwindResume() {
+    static void* const resume = [] {
+        void* found = dlsym(RTLD_DEFAULT, "_Unwind_Resume");
+        if (!found) std::abort();
+        return found;
+    }();
+    return resume;
+}
+
+asm(R"(
+    .text
+    .private_extern __Unwind_Resume
+    .p2align 4
+__Unwind_Resume:
+    movq (%rdi), %rax
+    andq $-2, %rax
+    movabsq $0x414e5950432b2b00, %rcx
+    cmpq %rcx, %rax
+    je 1f
+    cmpq $0, 16(%rdi)
+    jne 1f
+    pushq %rdi
+    callq _LibcSystemUnwindResume
+    popq %rdi
+    jmpq *%rax
+1:
+    jmp __Unwind_Resume_nid_postfix
+)");
+#endif
