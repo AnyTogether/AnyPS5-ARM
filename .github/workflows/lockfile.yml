@@ -2,6 +2,8 @@ name: Verify actions lockfile
 
 on:
   pull_request:
+    paths:
+      - .github/workflows/**
 
 permissions:
   contents: read
