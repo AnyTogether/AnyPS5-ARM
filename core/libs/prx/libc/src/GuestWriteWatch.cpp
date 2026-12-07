@@ -1398,7 +1398,7 @@ public:
         if (!_available || end <= begin) return;
         begin = pageStart(begin);
         end = pageEnd(end);
-        if (end <= begin) return;
+        if (end <= begin || !Overlaps(begin, end)) return;
         withoutTraps(begin, end, true, SiteBeginHost, [&] { openHostWrite(begin, end); });
     }
 
@@ -1406,7 +1406,7 @@ public:
         if (!_available || end <= begin) return true;
         begin = pageStart(begin);
         end = pageEnd(end);
-        if (end <= begin) return true;
+        if (end <= begin || !Overlaps(begin, end)) return true;
         std::vector<std::uintptr_t> trapped;
         {
             const Lock lock(_lock, SiteBeginHost);
@@ -1425,6 +1425,7 @@ public:
 
     void openHostWrite(std::uintptr_t begin, std::uintptr_t end) {
         _hostWrites.emplace_back(begin, end);
+        _openHostWrites.fetch_add(1, std::memory_order_release);
         bool partial = false;
         forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
             if ((state & PROT_WRITE) == 0) partial = true;
@@ -1441,10 +1442,12 @@ public:
         if (!_available || end <= begin) return;
         begin = pageStart(begin);
         end = pageEnd(end);
-        if (end <= begin) return;
+        if (end <= begin || _openHostWrites.load(std::memory_order_acquire) == 0) return;
         const Lock lock(_lock, SiteEndHost);
         const auto found = std::find(_hostWrites.begin(), _hostWrites.end(), std::pair{begin, end});
-        if (found != _hostWrites.end()) _hostWrites.erase(found);
+        if (found == _hostWrites.end()) return;
+        _hostWrites.erase(found);
+        _openHostWrites.fetch_sub(1, std::memory_order_release);
     }
 
     bool BeginUntrapped(std::uintptr_t begin, std::uintptr_t end) {
@@ -1457,6 +1460,7 @@ public:
             const Lock lock(_lock, SiteTraps);
             if (!trapCovers(begin, end) && !resolvingCovers(begin, end, Owner::Any)) {
                 _hostWrites.emplace_back(begin, end);
+                _openHostWrites.fetch_add(1, std::memory_order_release);
                 return true;
             }
             for (const auto& [first, last] : _traps)
@@ -2268,6 +2272,8 @@ private:
     std::shared_ptr<const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> _coverage;
     std::unordered_map<std::uintptr_t, std::unique_ptr<std::uint8_t[]>> _snapshots;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
+    // The entries of _hostWrites, read without the lock: EndHostWrite takes the lock only when one is open.
+    std::atomic<std::size_t> _openHostWrites{0};
     std::map<std::uintptr_t, std::uintptr_t> _opened;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _ownStores;
     std::multimap<std::uintptr_t, std::uintptr_t> _traps;

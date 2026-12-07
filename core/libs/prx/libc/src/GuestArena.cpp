@@ -1266,7 +1266,7 @@ bool GuestArenaBeginHostWrite_nid_postfix(void* pointer, std::size_t bytes) {
     TraceHostWrite(pointer, bytes);
 #ifdef __APPLE__
     const auto first = reinterpret_cast<std::uintptr_t>(pointer);
-    if (bytes != 0 && bytes <= UINTPTR_MAX - first) {
+    if (bytes != 0 && bytes <= UINTPTR_MAX - first && GuestWriteWatch::GuestWriteWatchOverlaps_nid_postfix(first, bytes)) {
         for (auto cursor = first; cursor < first + bytes;) {
             std::uintptr_t runEnd = first + bytes;
             const int protection = GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(cursor, first + bytes, &runEnd);
