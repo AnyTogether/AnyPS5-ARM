@@ -7508,6 +7508,75 @@ void drawInputReuseTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
 }
 
+void compactedIndexCacheTests(const Device& device, Recorder& recorder) {
+    using namespace AgcDriver::GuestMemory;
+    constexpr std::size_t bytes = 65536;
+    void* block = WriteWatched() ? AllocateWatched(bytes, 65536) : nullptr;
+    if (block == nullptr) {
+        std::cout << "write watching unavailable: compacted index cache not tested\n";
+        return;
+    }
+    struct Release {
+        void* block;
+        ~Release() { ReleaseWatched(block, bytes); }
+    } release{block};
+    std::memset(block, 0x11, bytes);
+    auto* words = static_cast<std::uint32_t*>(block);
+    const auto& context = device.GetContext();
+    const auto address = reinterpret_cast<std::uint64_t>(block);
+    const auto rangeAddress = address + 61440;
+    const auto registryGeneration = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+    const auto compactedGeneration = CollectWrites(rangeAddress, 4096);
+    auto compactedBuffer = std::make_shared<Buffer>(context, 4096, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    Recorder::CompactedIndexResult cached;
+    Require(!recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached), "an unpopulated compacted index entry hit");
+    recorder.KeepCompactedIndex(rangeAddress, 4096, 2u, 3u, 0, registryGeneration, Recorder::CompactedIndexResult{compactedBuffer, 6u, 9u, 2u});
+    Require(!recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached), "a zero-generation compacted index entry was cached");
+    recorder.KeepCompactedIndex(rangeAddress, Recorder::CompactedIndexMaxBytes + 4u, 2u, 3u, compactedGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, 0u, std::nullopt, 0u});
+    Require(!recorder.KnownCompactedIndex(rangeAddress, Recorder::CompactedIndexMaxBytes + 4u, 2u, 3u, cached), "an over-budget compacted index entry was cached");
+    recorder.KeepCompactedIndex(rangeAddress, 4096, 2u, 3u, compactedGeneration, registryGeneration, Recorder::CompactedIndexResult{compactedBuffer, 6u, 9u, 2u});
+    Require(recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached) && cached.buffer == compactedBuffer && cached.count == 6u && cached.highest == 9u && cached.lowest == 2u, "a kept compacted index entry did not hit with its buffer and bounds");
+    Require(!recorder.KnownCompactedIndex(rangeAddress, 4096, 4u, 3u, cached) && !recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 2u, cached) && !recorder.KnownCompactedIndex(rangeAddress, 2048, 2u, 3u, cached), "a compacted index lookup matched a different index size, primitive size or byte length");
+    recorder.KeepCompactedIndex(rangeAddress, 4096, 2u, 3u, compactedGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, 0u, std::nullopt, 0u});
+    Require(recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached) && cached.buffer == nullptr && cached.count == 0u && !cached.highest.has_value(), "replacing a compacted index entry with an empty result failed");
+    recorder.KeepCompactedIndex(rangeAddress, 4096, 2u, 3u, compactedGeneration, registryGeneration, Recorder::CompactedIndexResult{compactedBuffer, 6u, 9u, 2u});
+    words[61440 / 4] ^= 0x1u;
+    Require(CollectWrites(rangeAddress, 4096) != 0, "writing to the watched compacted index page was not collected");
+    Require(!recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached), "a guest store did not invalidate a cached compacted index entry");
+    const auto freshGeneration = CollectWrites(rangeAddress, 4096);
+    recorder.KeepCompactedIndex(rangeAddress, 4096, 2u, 3u, freshGeneration, registryGeneration - 1u, Recorder::CompactedIndexResult{compactedBuffer, 6u, 9u, 2u});
+    Require(!recorder.KnownCompactedIndex(rangeAddress, 4096, 2u, 3u, cached), "a stale allocation registry generation hit the compacted index cache");
+    const auto entryGeneration = CollectWrites(address, bytes);
+    for (std::size_t i = 0; i < Recorder::CompactedIndexMaxEntries; ++i) {
+        recorder.KeepCompactedIndex(address, 16u + i * 2u, 2u, 3u, entryGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(i), 0u});
+    }
+    Require(recorder.KnownCompactedIndex(address, 16u, 2u, 3u, cached) && cached.count == 0u, "touching the first compacted index entry before entry-cap eviction failed");
+    recorder.KeepCompactedIndex(address, 16u + Recorder::CompactedIndexMaxEntries * 2u, 2u, 3u, entryGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, 12345u, 12345u, 0u});
+    Require(recorder.KnownCompactedIndex(address, 16u, 2u, 3u, cached) && cached.count == 0u, "entry-cap LRU eviction dropped the recently touched compacted index entry");
+    Require(!recorder.KnownCompactedIndex(address, 18u, 2u, 3u, cached), "entry-cap LRU eviction did not evict the least recently used compacted index entry");
+    constexpr std::size_t budgetChunk = std::size_t{256} << 10u;
+    void* budgetBlock = AllocateWatched(budgetChunk, 65536);
+    if (budgetBlock != nullptr) {
+        struct ReleaseBudget {
+            void* block;
+            ~ReleaseBudget() { ReleaseWatched(block, budgetChunk); }
+        } releaseBudget{budgetBlock};
+        std::memset(budgetBlock, 0x22, budgetChunk);
+        const auto budgetAddress = reinterpret_cast<std::uint64_t>(budgetBlock);
+        const auto budgetGeneration = CollectWrites(budgetAddress, budgetChunk);
+        const std::size_t chunksForBudget = Recorder::CompactedIndexMaxBytes / budgetChunk;
+        for (std::size_t i = 0; i < chunksForBudget; ++i) {
+            recorder.KeepCompactedIndex(budgetAddress, budgetChunk, 2u, static_cast<std::uint32_t>(100u + i), budgetGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(i), 0u});
+        }
+        Require(recorder.KnownCompactedIndex(budgetAddress, budgetChunk, 2u, 100u, cached) && cached.count == 0u, "touching the first byte-budget compacted index entry failed");
+        recorder.KeepCompactedIndex(budgetAddress, budgetChunk, 2u, static_cast<std::uint32_t>(100u + chunksForBudget), budgetGeneration, registryGeneration, Recorder::CompactedIndexResult{nullptr, 777u, 777u, 0u});
+        Require(recorder.KnownCompactedIndex(budgetAddress, budgetChunk, 2u, 100u, cached) && cached.count == 0u, "byte-budget LRU eviction dropped the recently touched compacted index entry");
+        Require(!recorder.KnownCompactedIndex(budgetAddress, budgetChunk, 2u, 101u, cached), "byte-budget LRU eviction did not evict the oldest compacted index entry");
+        Require(recorder.KnownCompactedIndex(budgetAddress, budgetChunk, 2u, static_cast<std::uint32_t>(100u + chunksForBudget), cached) && cached.count == 777u, "the newest byte-budget compacted index entry was not kept");
+    }
+    recorder.Sync();
+}
+
 void drawInputInPlaceTests(const Device& device, Recorder& recorder, bool copied = false) {
     auto context = device.GetContext();
     constexpr std::size_t bytes = 65536;
@@ -21037,6 +21106,12 @@ int main(int argc, char** argv) {
             std::cout << "Draw input reuse tests passed\n";
             return 0;
         }
+        if (argc == 2 && std::string_view(argv[1]) == "--compacted-index-cache-only") {
+            if (!AgcDriver::GuestMemory::WriteWatched()) return 77;
+            compactedIndexCacheTests(device, recorder);
+            std::cout << "Compacted index cache tests passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--index-behind-writer-only") {
             if (!indexBehindWriterTests(device, recorder)) return 77;
             std::cout << "Index ranges behind a pending GPU writer tests passed\n";
@@ -21172,6 +21247,7 @@ int main(int argc, char** argv) {
         unwrittenSnapshotTests(device);
         drawSnapshotUploadTests(device, recorder);
         drawInputReuseTests(device, recorder);
+        compactedIndexCacheTests(device, recorder);
         drawInputMirrorTests(device);
         if (AgcDriver::GuestMemory::WriteWatched()) vertexWindowSeriesTests(device, recorder);
         vertexWindowMirrorTests(device);

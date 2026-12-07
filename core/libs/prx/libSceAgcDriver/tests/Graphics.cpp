@@ -14777,6 +14777,75 @@ void compactListRestartTests() {
     Require(CompactListRestart(std::as_writable_bytes(std::span(tail)), 2, 3) == 3, "the incomplete last triangle was kept");
     std::array<std::uint16_t, 2> restartOnly{0xffff, 0xffff};
     Require(CompactListRestart(std::as_writable_bytes(std::span(restartOnly)), 2, 3) == 0, "a draw of only restart indices kept an index");
+    std::array<std::byte, 3> tiny{};
+    Require(CompactListRestart({}, 2, 3) == 0 && CompactListRestart({}, 4, 3) == 0, "an empty index span returned non-zero count");
+    Require(CompactListRestart(std::span(tiny).first(1), 2, 3) == 0 && CompactListRestart(std::span(tiny), 4, 3) == 0, "a sub-index span returned non-zero count");
+    std::array<std::uint32_t, 6> cleanTriangles{10, 11, 12, 13, 14, 15};
+    Require(CompactListRestart(std::as_writable_bytes(std::span(cleanTriangles)), 4, 3) == 6 && cleanTriangles == std::array<std::uint32_t, 6>{10, 11, 12, 13, 14, 15}, "a 32-bit list without restarts was modified");
+    std::array<std::uint16_t, 8> leadingRestart{0xffff, 0, 1, 0xffff, 2, 3, 4, 0xffff};
+    Require(CompactListRestart(std::as_writable_bytes(std::span(leadingRestart)), 2, 3) == 3 && leadingRestart[0] == 2 && leadingRestart[1] == 3 && leadingRestart[2] == 4, "leading and trailing restarts compacted wrongly");
+    std::array<std::byte, 1 + 9 * 2 + 1> shifted{};
+    const std::array<std::uint16_t, 9> shiftedSource{0, 1, 2, 3, 0xffff, 4, 5, 6, 7};
+    std::memcpy(shifted.data() + 1, shiftedSource.data(), sizeof(shiftedSource));
+    const auto shiftedCount = CompactListRestart(std::span(shifted).subspan(1, 9 * 2 + 1), 2, 3);
+    std::array<std::uint16_t, 6> shiftedResult{};
+    std::memcpy(shiftedResult.data(), shifted.data() + 1, sizeof(shiftedResult));
+    Require(shiftedCount == 6 && shiftedResult == std::array<std::uint16_t, 6>{0, 1, 2, 4, 5, 6}, "an unaligned 16-bit span with a trailing byte compacted wrongly");
+    const auto referenceCompact = [](std::span<std::byte> bytes, std::uint32_t indexSize, std::uint32_t primitiveSize) {
+        const auto restartIndex = indexSize == 2 ? 0xffffu : 0xffffffffu;
+        std::size_t written = 0;
+        std::size_t primitiveStart = 0;
+        for (std::size_t offset = 0; offset + indexSize <= bytes.size(); offset += indexSize) {
+            std::uint32_t index = 0;
+            if (indexSize == 2) {
+                std::uint16_t value = 0;
+                std::memcpy(&value, bytes.data() + offset, sizeof(value));
+                index = value;
+            } else {
+                std::memcpy(&index, bytes.data() + offset, sizeof(index));
+            }
+            if (index == restartIndex) {
+                written = primitiveStart;
+                continue;
+            }
+            std::memmove(bytes.data() + written * indexSize, bytes.data() + offset, indexSize);
+            ++written;
+            if (written - primitiveStart == primitiveSize) primitiveStart = written;
+        }
+        return static_cast<std::uint32_t>(primitiveStart);
+    };
+    std::uint32_t seed = 0x51a7c3d1u;
+    const auto nextRandom = [&] {
+        seed ^= seed << 13u;
+        seed ^= seed >> 17u;
+        seed ^= seed << 5u;
+        return seed;
+    };
+    for (const std::uint32_t indexSize : {2u, 4u}) {
+        const auto restartIndex = indexSize == 2 ? 0xffffu : 0xffffffffu;
+        for (const std::uint32_t primitiveSize : {1u, 2u, 3u}) {
+            for (std::uint32_t trial = 0; trial < 64u; ++trial) {
+                const std::size_t count = trial < 12u ? trial : (nextRandom() % 48u);
+                const std::size_t trailing = nextRandom() % indexSize;
+                std::vector<std::byte> actual(count * indexSize + trailing, std::byte{0x5a});
+                for (std::size_t i = 0; i < count; ++i) {
+                    const bool isRestart = (trial % 4u != 0u) && ((nextRandom() % 5u) == 0u);
+                    if (indexSize == 2) {
+                        const auto value = static_cast<std::uint16_t>(isRestart ? restartIndex : (nextRandom() % 0xfffeu));
+                        std::memcpy(actual.data() + i * 2u, &value, 2u);
+                    } else {
+                        const auto value = isRestart ? restartIndex : (nextRandom() % 0xfffffffeu);
+                        std::memcpy(actual.data() + i * 4u, &value, 4u);
+                    }
+                }
+                auto expected = actual;
+                const auto actualCount = CompactListRestart(actual, indexSize, primitiveSize);
+                const auto expectedCount = referenceCompact(expected, indexSize, primitiveSize);
+                Require(actualCount == expectedCount, "CompactListRestart count diverged from the reference algorithm");
+                Require(std::memcmp(actual.data(), expected.data(), static_cast<std::size_t>(actualCount) * indexSize) == 0, "CompactListRestart output diverged from the reference algorithm");
+            }
+        }
+    }
 }
 
 void storeAtFlipTests() {

@@ -294,6 +294,16 @@ public:
     static constexpr std::size_t KeptIndexRangeIndices = 4096;
     bool KnownHighestIndex(std::uint64_t address, std::size_t bytes, SnapshotUse use, std::optional<std::uint32_t>& highest, std::uint32_t* lowest = nullptr);
     void KeepHighestIndex(std::uint64_t address, std::size_t bytes, SnapshotUse use, std::uint64_t generation, std::uint64_t registryGeneration, std::optional<std::uint32_t> highest, std::uint32_t lowest = 0);
+    struct CompactedIndexResult {
+        std::shared_ptr<Buffer> buffer;
+        std::uint32_t count = 0;
+        std::optional<std::uint32_t> highest;
+        std::uint32_t lowest = 0;
+    };
+    static constexpr std::size_t CompactedIndexMaxEntries = 4096;
+    static constexpr std::size_t CompactedIndexMaxBytes = std::size_t{256} << 20u;
+    bool KnownCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, CompactedIndexResult& result);
+    void KeepCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, std::uint64_t generation, std::uint64_t registryGeneration, CompactedIndexResult result);
     void OnComplete(std::function<void()> action);
     using Validation = std::function<void()>;
     void OnValidated(Validation validation);
@@ -1256,6 +1266,22 @@ private:
     };
     std::map<DrawSnapshotKey, IndexRange> indexRanges;
     std::list<DrawSnapshotKey> indexRangeRecency;
+    struct CompactedIndexKey {
+        std::uint64_t address;
+        std::size_t bytes;
+        std::uint32_t indexSize;
+        std::uint32_t primitiveSize;
+        auto operator<=>(const CompactedIndexKey&) const = default;
+    };
+    struct CompactedIndexEntry {
+        std::uint64_t generation;
+        std::uint64_t registryGeneration;
+        std::list<CompactedIndexKey>::iterator recent;
+        CompactedIndexResult result;
+    };
+    std::map<CompactedIndexKey, CompactedIndexEntry> compactedIndices;
+    std::list<CompactedIndexKey> compactedIndexRecency;
+    std::size_t compactedIndexBytes = 0;
     bool ownedDrawInputHolds(std::uint64_t address, std::size_t bytes, const OwnedDrawInputProof& proof) const;
     bool refreshDrawSnapshot(DrawSnapshot& entry, std::uint64_t address, std::size_t bytes);
     std::shared_ptr<Buffer> containingDrawSnapshot(std::uint64_t address, std::size_t bytes, VkDeviceSize* offset);

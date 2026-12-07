@@ -42,6 +42,10 @@ alignas(256) constexpr std::array<std::uint16_t, 10> Indices{0, 0xffff, 3, 4, 5,
 
 alignas(256) constexpr std::array<std::uint16_t, 6> RightIndices{5, 4, 0xffff, 3, 4, 5};
 
+alignas(256) constexpr std::array<std::uint16_t, 5> CleanLeftIndices{0, 1, 2, 3, 4};
+
+alignas(256) std::array<std::uint16_t, 6> MutableRestartIndices{5, 4, 0xffff, 3, 4, 5};
+
 alignas(256) constexpr std::array<std::uint32_t, 10> IndirectRecords{
     4u, 1u, 1u, 0u, 0u,
     5u, 1u, 5u, 0u, 0u,
@@ -152,6 +156,16 @@ int main(int argc, char** argv) {
         Require(argc < 2 || std::string(argv[1]) != "--compacted" || !device->PrimitiveListRestart(), "the device kept list restart, so the draws are not compacted");
         Draw(*device, AgcDriver::Pm4::DrawParameters{reinterpret_cast<std::uintptr_t>(RightIndices.data()), static_cast<std::uint32_t>(RightIndices.size()), 2, 1, 0, true});
         Check("direct triangle list whose kept indices start at vertex 3", false, true);
+        Draw(*device, AgcDriver::Pm4::DrawParameters{reinterpret_cast<std::uintptr_t>(RightIndices.data()), static_cast<std::uint32_t>(RightIndices.size()), 2, 1, 0, true});
+        Check("repeated direct triangle list with restart (compacted cache hit)", false, true);
+        Draw(*device, AgcDriver::Pm4::DrawParameters{reinterpret_cast<std::uintptr_t>(CleanLeftIndices.data()), static_cast<std::uint32_t>(CleanLeftIndices.size()), 2, 1, 0, true});
+        Check("direct triangle list without restart and with an incomplete tail", true, false);
+        MutableRestartIndices = {5, 4, 0xffff, 3, 4, 5};
+        Draw(*device, AgcDriver::Pm4::DrawParameters{reinterpret_cast<std::uintptr_t>(MutableRestartIndices.data()), static_cast<std::uint32_t>(MutableRestartIndices.size()), 2, 1, 0, true});
+        Check("mutable triangle list with restart before update", false, true);
+        MutableRestartIndices = {5, 4, 0xffff, 0, 1, 2};
+        Draw(*device, AgcDriver::Pm4::DrawParameters{reinterpret_cast<std::uintptr_t>(MutableRestartIndices.data()), static_cast<std::uint32_t>(MutableRestartIndices.size()), 2, 1, 0, true});
+        Check("mutable triangle list with restart after update", true, false);
         const auto indexAddress = reinterpret_cast<std::uintptr_t>(Indices.data());
         Draw(*device, AgcDriver::Pm4::DrawParameters{indexAddress, static_cast<std::uint32_t>(Indices.size()), 2, 1, 0, true});
         Check("direct triangle list with a restart and an incomplete tail", true, true);
