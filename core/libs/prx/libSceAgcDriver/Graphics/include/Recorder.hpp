@@ -733,6 +733,9 @@ public:
     static std::string TimingKeyLabel(std::uint64_t key);
     static bool GpuTimingEnabled();
     static bool BatchStampsEnabled();
+    static bool TakeTimestampPool(std::uint32_t limit);
+    static void ReturnTimestampPool();
+    static std::uint32_t LiveTimestampPools();
     std::uint32_t BeginGpuTiming(std::uint64_t key);
     std::uint32_t BeginInPassGpuTiming(std::uint64_t key);
     // `bytes`: what the range moved (a fill's, a copy's), summed per key on the [gputime] line.

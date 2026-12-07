@@ -2159,6 +2159,59 @@ int gpuTimingCompletionTests(const Device& device, bool incomplete) {
     return 0;
 }
 
+int gpuTimingPoolLimitTests(const Device& device) {
+    if (!device.Timestamps()) {
+        std::cout << "skipped, queue timestamp queries unavailable\n";
+        return 77;
+    }
+    Require(Recorder::GpuTimingEnabled(), "timestamp pool limit test requires APS5_PROFILE_GPU");
+    std::unique_lock gpu(GpuMutex());
+    auto context = device.GetContext();
+    const auto before = Recorder::LiveTimestampPools();
+    context.timestampPoolLimit = before + 2u;
+    const auto begin = [](Recorder& recorder) {
+        const auto index = recorder.BeginGpuTiming(0x12350);
+        if (index != Recorder::NoTiming) recorder.EndGpuTiming(index);
+        return index != Recorder::NoTiming;
+    };
+    {
+        auto first = std::make_unique<Recorder>(context);
+        Recorder second(context);
+        Recorder third(context);
+        first->Activate();
+        Require(begin(*first), "a batch under the timestamp pool limit was not timed");
+        second.Activate();
+        Require(begin(second), "a second batch under the timestamp pool limit was not timed");
+        Require(Recorder::LiveTimestampPools() == context.timestampPoolLimit, "the timed batches did not take one timestamp pool each");
+        third.Activate();
+        Require(!begin(third), "a batch past the timestamp pool limit was timed");
+        first->Activate();
+        first->Submit();
+        first->Sync();
+        third.Activate();
+        Require(!begin(third), "a pool kept as a recorder's spare was taken by another recorder");
+        Require(Recorder::LiveTimestampPools() == context.timestampPoolLimit, "live timestamp pools changed while every pool was held");
+        first.reset();
+        Require(Recorder::LiveTimestampPools() == context.timestampPoolLimit - 1u, "a destroyed recorder did not return its timestamp pool");
+        third.Activate();
+        third.Submit();
+        third.Sync();
+        Require(begin(third), "a returned timestamp pool was not available to another recorder");
+        const auto serial = third.Submissions() + 1;
+        third.Submit();
+        third.Sync();
+        std::size_t missing = 0;
+        const auto batches = third.CompletedBatches(serial - 1, serial, missing);
+        Require(missing == 0 && batches.size() == 1 && batches.front().gpuStartNs > 0 && batches.front().gpuEndNs >= batches.front().gpuStartNs, "a batch timed with a returned pool lost its stamps");
+        second.Activate();
+        second.Submit();
+        second.Sync();
+    }
+    Require(Recorder::LiveTimestampPools() == before, "destroyed recorders did not return their timestamp pools");
+    std::cout << "timestamp pool limit checked\n";
+    return 0;
+}
+
 void batchStampTests(Recorder& recorder) {
     Require(recorder.Idle(), "batch stamps: the recorder is busy");
     double previousEnd = 0;
@@ -20388,6 +20441,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--multisample-use-collect-only") return multisampleUseCollectTests(device) ? 0 : 77;
         if (argc == 2 && std::string_view(argv[1]) == "--host-import-lifetime-only") return RunHostImportLifetimeTests(device.GetContext());
         if (argc == 2 && std::string_view(argv[1]) == "--host-import-mutation-race-only") return RunHostImportMutationRaceTests(device.GetContext());
+        if (argc == 2 && std::string_view(argv[1]) == "--gpu-timing-pool-limit-only") return gpuTimingPoolLimitTests(device);
         if (argc == 2 && (std::string_view(argv[1]) == "--gpu-timing-complete-only" || std::string_view(argv[1]) == "--gpu-timing-incomplete-only")) {
             return gpuTimingCompletionTests(device, std::string_view(argv[1]) == "--gpu-timing-incomplete-only");
         }

@@ -37,6 +37,7 @@
 #include "prx/libSceAgcDriver/Execution/include/InterlockEpilog.hpp"
 #include "prx/libSceAgcDriver/Execution/include/DrawInputsInPlace.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ReadTrapsOverHostPointerImports.hpp"
+#include "prx/libSceAgcDriver/Execution/include/TimestampPoolLimit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubgroupBarrier.hpp"
 #include "prx/libSceAgcDriver/Execution/include/TessellationPipelineCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/IndexedIndirectPatches.hpp"
@@ -776,6 +777,7 @@ struct VulkanDevice::State {
     bool earlyLabelReapOwed = false;
     bool dmaBufImport = false;
     bool readTrapsOverHostPointerImports = false;
+    std::uint32_t timestampPoolLimit = 0;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
     bool sparseResidencyAliased = false;
@@ -1420,7 +1422,10 @@ struct VulkanDevice::State {
             const auto destroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(deviceProc(device, "vkDestroyQueryPool"));
             for (const auto& slot : presentSlots) {
                 if (slot.fence) destroyFence(device, slot.fence, nullptr);
-                if (slot.queries) destroyQueryPool(device, slot.queries, nullptr);
+                if (slot.queries) {
+                    destroyQueryPool(device, slot.queries, nullptr);
+                    Graphics::Recorder::ReturnTimestampPool();
+                }
             }
             const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(deviceProc(device, "vkDestroySemaphore"));
             for (auto semaphore : rendered) {
@@ -2163,6 +2168,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
 #endif
         if (state->hostPointerImport) deviceExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
         state->readTrapsOverHostPointerImports = ReadTrapsOverHostPointerImportsUsable(driverProperties.driverID);
+        state->timestampPoolLimit = TimestampPoolLimit(driverProperties.driverID);
 #ifndef _WIN32
         if (state->dmaBufImport) {
             deviceExtensions.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
@@ -4864,11 +4870,14 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     using CommandClass = Graphics::Recorder::CommandClass;
     Graphics::Recorder::CountPresent();
     if (Graphics::Recorder::GpuTimingEnabled()) {
-        if (slot.queries == VK_NULL_HANDLE) {
+        if (slot.queries == VK_NULL_HANDLE && Graphics::Recorder::TakeTimestampPool(state->timestampPoolLimit)) {
             VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             info.queryType = VK_QUERY_TYPE_TIMESTAMP;
             info.queryCount = 2;
-            if (state->DeviceFunction<PFN_vkCreateQueryPool>("vkCreateQueryPool")(state->device, &info, nullptr, &slot.queries) != VK_SUCCESS) slot.queries = VK_NULL_HANDLE;
+            if (state->DeviceFunction<PFN_vkCreateQueryPool>("vkCreateQueryPool")(state->device, &info, nullptr, &slot.queries) != VK_SUCCESS) {
+                slot.queries = VK_NULL_HANDLE;
+                Graphics::Recorder::ReturnTimestampPool();
+            }
         }
         if (slot.queries != VK_NULL_HANDLE) {
             state->DeviceFunction<PFN_vkCmdResetQueryPool>("vkCmdResetQueryPool")(commands, slot.queries, 0, 2);
@@ -5579,6 +5588,7 @@ Graphics::Context VulkanDevice::buildContext() const {
     context.hostPointerImport = state->hostPointerImport;
     context.dmaBufImport = state->dmaBufImport;
     context.readTrapsOverHostPointerImports = state->readTrapsOverHostPointerImports;
+    context.timestampPoolLimit = state->timestampPoolLimit;
     context.sparseBinding = state->sparseBinding;
     context.sparseResidencyBuffer = state->sparseResidencyBuffer;
     context.sparseResidencyAliased = state->sparseResidencyAliased;
