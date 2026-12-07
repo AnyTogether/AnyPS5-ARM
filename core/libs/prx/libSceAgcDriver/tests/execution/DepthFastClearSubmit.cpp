@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/DccMetadata.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DwordPatternFill.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -374,6 +375,28 @@ void RecordedUnknownHtileClearCheckedOnGpu(AgcDriver::VulkanDevice& device, cons
     }
 }
 
+void DepthHtileIsNotDccKeys(AgcDriver::VulkanDevice& device, const Shaders& shaders) {
+    auto& htile = NewBlock();
+    const Surface surface{NewBlock().Address(), 0, htile.Address(), false, VK_FORMAT_D32_SFLOAT};
+    Require(Draw(device, shaders, surface, {.depthWrite = true}) == Covered, "a new depth surface was not cleared to DB_DEPTH_CLEAR (1.0)");
+    std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
+    const std::array<std::uint32_t, 4> words{0x015u, 0x0a0u, 0x15au, 0x3ffu};
+    Require(device.FillBuffer(htile.Address(), HtileFillBytes, words), "the HTILE words of an unknown writer were not recorded on the GPU");
+    device.NoteHtileMask({htile.Address(), HtileFillBytes, 0x3ffu, 0u});
+    AgcDriver::Graphics::GuestTextureResource depth{};
+    depth.baseAddress = surface.depth;
+    depth.width = DepthFastClearHarness::Width;
+    depth.height = DepthFastClearHarness::Height;
+    depth.format = 22u;
+    depth.dccAddress = htile.Address();
+    const auto waits = AgcDriver::Graphics::Recorder::ThreadHookWaits();
+    const auto known = AgcDriver::Graphics::KeyWaitCounts().known;
+    const auto keys = AgcDriver::Graphics::WaitForKeyWriters(depth, static_cast<std::uint64_t>(HtileFillBytes) * 256u);
+    Require(keys.has_value() && *keys == AgcDriver::Graphics::DccKeys::Uncompressed, "a texture whose DCC metadata is a resident depth surface's HTILE was not read as stored");
+    Require(AgcDriver::Graphics::Recorder::ThreadHookWaits() == waits, "a texture whose DCC metadata is a resident depth surface's HTILE waited for the GPU writer of the HTILE");
+    Require(AgcDriver::Graphics::KeyWaitCounts().known > known, "a texture whose DCC metadata is a resident depth surface's HTILE was not counted as known keys");
+}
+
 void RecordHtileWords(const AgcDriver::Graphics::Context& context, AgcDriver::Graphics::Recorder& recorder, const GuestBlock& htile, std::uint32_t word) {
     using namespace AgcDriver::Graphics;
     recorder.Activate();
@@ -582,6 +605,7 @@ int main(int argc, char** argv) {
             RecordedMaskClearClearsWithoutWait(*device, shaders);
             RecordedMaskKeepingZMaskReadsBack(*device, shaders);
             RecordedUnknownHtileClearCheckedOnGpu(*device, shaders);
+            DepthHtileIsNotDccKeys(*device, shaders);
             DispatchFillClearsDepth(*device, shaders);
             DispatchBufferPatternFillClearsDepth(*device, shaders);
             UnknownKernelClearsTwice(*device, shaders);

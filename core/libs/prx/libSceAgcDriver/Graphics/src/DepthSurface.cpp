@@ -5459,6 +5459,12 @@ void RequireNoNativeDepthFeedback_nid_no_patch(const Context& context, const Dep
     }
 }
 
+bool ResidentDepthHtileAt(VkDevice device, std::uint64_t address) {
+    if (address == 0) return false;
+    std::lock_guard lock(surfacesMutex());
+    return std::ranges::any_of(surfaces(), [&](const auto& surface) { return surface->active->load(std::memory_order_acquire) && !surface->retired && surface->context.device == device && surface->target.htileAddress == address; });
+}
+
 std::uint64_t GpuHtileChecks() {
     return gpuHtileCheckCount().load(std::memory_order_relaxed);
 }
