@@ -24,6 +24,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SampleOrderVertex_spv.h"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RdnaDecoder/include/RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include <algorithm>
@@ -209,6 +211,165 @@ DepthToStoragePass& depthToStoragePassFor(const Context& context) {
         if (pass->Device() == context.device) return *pass;
     }
     list.push_back(std::make_unique<DepthToStoragePass>(context));
+    return *list.back();
+}
+
+constexpr std::array<VkDynamicState, 3> htileClearDynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+
+class HtileClearPass {
+public:
+    struct Pass {
+        VkRenderPass renderPass = VK_NULL_HANDLE;
+        VkPipeline depth = VK_NULL_HANDLE;
+        VkPipeline stencil = VK_NULL_HANDLE;
+    };
+
+    explicit HtileClearPass(const Context& context) : context(context) {
+        this->context.bufferPool.reset();
+        const VkPushConstantRange depth{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &depth;
+        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout HTILE clear");
+    }
+    ~HtileClearPass() { release(); }
+    HtileClearPass(const HtileClearPass&) = delete;
+    HtileClearPass& operator=(const HtileClearPass&) = delete;
+
+    VkDevice Device() const { return context.device; }
+    VkPipelineLayout Layout() const { return layout; }
+
+    const Pass& For(VkFormat format, std::uint32_t samples) {
+        const auto key = std::pair{format, samples};
+        if (const auto found = passes.find(key); found != passes.end()) return found->second;
+        const bool stencil = HasStencil(format);
+        Pass pass;
+        try {
+            VkAttachmentDescription attachment{};
+            attachment.format = format;
+            attachment.samples = static_cast<VkSampleCountFlagBits>(samples);
+            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.stencilLoadOp = stencil ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachment.stencilStoreOp = stencil ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachment.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+            attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+            const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
+            VkSubpassDescription subpass{};
+            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            subpass.pDepthStencilAttachment = &reference;
+            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+            passInfo.attachmentCount = 1;
+            passInfo.pAttachments = &attachment;
+            passInfo.subpassCount = 1;
+            passInfo.pSubpasses = &subpass;
+            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass HTILE clear");
+            pass.depth = create(pass.renderPass, samples, true);
+            if (stencil) pass.stencil = create(pass.renderPass, samples, false);
+        } catch (...) {
+            destroy(pass);
+            throw;
+        }
+        return passes.emplace(key, pass).first->second;
+    }
+
+private:
+    VkPipeline create(VkRenderPass renderPass, std::uint32_t samples, bool depth) {
+        const auto vertex = CreateShaderModule(context, SAMPLE_ORDER_VERTEX_SPV, sizeof(SAMPLE_ORDER_VERTEX_SPV), "vkCreateShaderModule HTILE clear vertex");
+        const auto fragment = CreateShaderModule(context, HTILE_CLEAR_APPLY_SPV, sizeof(HTILE_CLEAR_APPLY_SPV), "vkCreateShaderModule HTILE clear fragment");
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
+        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};
+        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewports{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewports.viewportCount = 1;
+        viewports.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        raster.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);
+        VkStencilOpState replace{};
+        replace.failOp = VK_STENCIL_OP_REPLACE;
+        replace.passOp = VK_STENCIL_OP_REPLACE;
+        replace.depthFailOp = VK_STENCIL_OP_REPLACE;
+        replace.compareOp = VK_COMPARE_OP_ALWAYS;
+        replace.compareMask = 0xffu;
+        replace.writeMask = 0xffu;
+        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depthStencil.depthTestEnable = depth ? VK_TRUE : VK_FALSE;
+        depthStencil.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        depthStencil.stencilTestEnable = depth ? VK_FALSE : VK_TRUE;
+        depthStencil.front = replace;
+        depthStencil.back = replace;
+        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamic.dynamicStateCount = static_cast<std::uint32_t>(htileClearDynamicStates.size());
+        dynamic.pDynamicStates = htileClearDynamicStates.data();
+        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        info.stageCount = static_cast<std::uint32_t>(stages.size());
+        info.pStages = stages.data();
+        info.pVertexInputState = &input;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewports;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &multisample;
+        info.pDepthStencilState = &depthStencil;
+        info.pDynamicState = &dynamic;
+        info.layout = layout;
+        info.renderPass = renderPass;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        VkResult created;
+        {
+            auto pipelineCacheLock = context.LockPipelineCacheForUse();
+            created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
+        }
+        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
+        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
+        Check(created, "vkCreateGraphicsPipelines HTILE clear");
+        return pipeline;
+    }
+
+    void destroy(Pass& pass) noexcept {
+        if (pass.depth) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.depth, nullptr);
+        if (pass.stencil) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.stencil, nullptr);
+        if (pass.renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
+        pass = {};
+    }
+
+    void release() noexcept {
+        for (auto& [key, pass] : passes) destroy(pass);
+        passes.clear();
+        if (layout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+        layout = VK_NULL_HANDLE;
+    }
+
+    Context context;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    std::map<std::pair<VkFormat, std::uint32_t>, Pass> passes;
+};
+
+std::mutex& htileClearPassesMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::unique_ptr<HtileClearPass>>& htileClearPasses() {
+    static auto* list = new std::vector<std::unique_ptr<HtileClearPass>>();
+    return *list;
+}
+
+HtileClearPass& htileClearPassFor(const Context& context) {
+    std::lock_guard lock(htileClearPassesMutex());
+    auto& list = htileClearPasses();
+    for (const auto& pass : list) {
+        if (pass->Device() == context.device) return *pass;
+    }
+    list.push_back(std::make_unique<HtileClearPass>(context));
     return *list.back();
 }
 
@@ -1263,6 +1424,53 @@ public:
         context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
+    }
+
+    void ApplyHtileCheck(const std::shared_ptr<Buffer>& check) {
+        auto* recorder = RecorderFor(context);
+        Require(recorder != nullptr, "an HTILE clear checked on the GPU needs a recorder");
+        auto& clearPass = htileClearPassFor(context);
+        const auto& pass = clearPass.For(hostFormat, target.samples);
+        const auto commands = recorder->Commands();
+        const std::array<VkImageView, 1> views{view};
+        auto framebuffer = std::make_shared<Framebuffer>(context, pass.renderPass, views, target.extent);
+        recorder->Keep(framebuffer);
+        recorder->Keep(check);
+        constexpr VkAccessFlags attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        constexpr VkAccessFlags access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | attachment;
+        constexpr VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | tests, access, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | attachment);
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = pass.renderPass;
+        begin.framebuffer = framebuffer->Handle();
+        begin.renderArea = {{0, 0}, target.extent};
+        context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        auto& recording = recorder->GraphicsState();
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(target.extent.width), static_cast<float>(target.extent.height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, target.extent};
+        recording.SetViewport(context, viewport);
+        recording.SetScissor(context, scissor);
+        const auto slots = CommandState::DynamicSlots(htileClearDynamicStates);
+        const auto drawIndirect = context.Function<PFN_vkCmdDrawIndirect>("vkCmdDrawIndirect");
+        recording.BindPipeline(context, pass.depth, slots);
+        recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, target.clearStencil);
+        const float depth = quantizeDepth(target.format, hostFormat, target.clearDepth);
+        context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+        drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
+        if (pass.stencil != VK_NULL_HANDLE && target.htileStencil) {
+            recording.BindPipeline(context, pass.stencil, slots);
+            recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, target.clearStencil);
+            context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
+            drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
+        }
+        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+        RecordMemoryBarrier(context, commands, tests, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
+        Recorder::CountBarriers(Recorder::CommandClass::Draw, 2);
+        written = ++depthWrites;
+        const VkImageAspectFlags aspects = VK_IMAGE_ASPECT_DEPTH_BIT | (target.htileStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+        ForgetClear(aspects);
+        NoteDepthWork();
+        if (target.htileStencil) MarkStencilStale();
     }
 
     bool UnormStencilView(const GuestTextureResource& resource) const {
@@ -3556,6 +3764,17 @@ std::optional<UntrackedHtileStamp> untrackedHtileStamp(const Recorder* recorder,
     return stamp;
 }
 
+struct GpuCheckedHtile {
+    std::size_t bytes = 0;
+    const void* recorder = nullptr;
+    std::uint64_t writeSerial = 0;
+};
+
+std::map<std::uint64_t, GpuCheckedHtile>& gpuCheckedHtiles() {
+    static auto* checked = new std::map<std::uint64_t, GpuCheckedHtile>();
+    return *checked;
+}
+
 template<class Memo>
 void forgetOverlapping(Memo& memo, std::uint64_t address, std::size_t bytes) {
     const auto end = memo.lower_bound(address + bytes);
@@ -3572,6 +3791,7 @@ void forgetHtileReads(std::uint64_t address, std::size_t bytes) {
     auto& known = knownHtiles();
     known.erase(known.lower_bound(address), known.lower_bound(address + bytes));
     forgetOverlapping(untrackedHtileScans(), address, bytes);
+    forgetOverlapping(gpuCheckedHtiles(), address, bytes);
 }
 
 bool RoutesToNativeDepthOwner(const DepthTarget& target) {
@@ -3694,7 +3914,17 @@ void forgetCopiesInside(std::uint64_t address, std::size_t bytes) {
     std::erase_if(copyDestinations(), [&](const auto& range) { return address <= range.first && range.second <= address + bytes; });
 }
 
-VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarget& target) {
+std::atomic<std::uint64_t>& gpuHtileCheckCount() {
+    static std::atomic<std::uint64_t> count{0};
+    return count;
+}
+
+bool GpuHtileCheckEnabled() {
+    static const bool enabled = std::getenv("APS5_NO_GPU_HTILE_CHECK") == nullptr;
+    return enabled;
+}
+
+VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarget& target, std::shared_ptr<Buffer>* gpuCheck) {
     if (target.htileAddress == 0) return 0;
     const auto bytes = static_cast<std::size_t>(HtileMetadataBytes(target.extent));
     if (!GuestMemory::Accessible(reinterpret_cast<const void*>(target.htileAddress), bytes, true)) return 0;
@@ -3757,6 +3987,38 @@ VkImageAspectFlags storeBackClearedHtile(const Context& context, const DepthTarg
             std::lock_guard lock(htileReadsMutex());
             htileReads()[target.htileAddress] = {bytes, generation};
             return known->first;
+        }
+    }
+    if (pending && gpuCheck != nullptr && target.samples == 1u && context.detiler != nullptr && context.pushDescriptors && GpuHtileCheckEnabled()) {
+        std::lock_guard gpu(GuestMemory::GpuMutex());
+        {
+            std::lock_guard lock(htileReadsMutex());
+            const auto found = gpuCheckedHtiles().find(target.htileAddress);
+            if (found != gpuCheckedHtiles().end() && found->second.bytes == bytes && found->second.recorder == recorder && !recorder->WrittenSince(target.htileAddress, bytes, found->second.writeSerial)) return 0;
+        }
+        if (const auto* import = HostImportFor(context, target.htileAddress, bytes); import != nullptr && target.htileAddress % 4u == 0) {
+            recorder->FlushKeyStoresOverlapping(target.htileAddress, bytes);
+            recorder->FlushStoresOverlapping(target.htileAddress, bytes);
+            if (recorder->OpenWriteOverlaps(target.htileAddress, bytes)) recorder->Submit();
+            auto check = std::make_shared<Buffer>(context, static_cast<std::size_t>(TextureDetiler::HtileCheckBytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+            std::memset(check->Bytes().data(), 0, static_cast<std::size_t>(TextureDetiler::HtileCheckBytes));
+            const std::uint32_t allAspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            std::memcpy(check->Bytes().data(), &allAspects, sizeof(allAspects));
+            const auto commands = recorder->Commands();
+            context.detiler->DispatchHtileCheck(commands, import->buffer, target.htileAddress - import->base, bytes, target.htileStencil, check->Handle());
+            recorder->Keep(check);
+            recorder->NotePendingWrite(target.htileAddress, bytes);
+            GuestMemory::MarkWritten(target.htileAddress, bytes);
+            {
+                std::lock_guard lock(htileReadsMutex());
+                htileReads().erase(target.htileAddress);
+                untrackedHtileScans().erase(target.htileAddress);
+                knownHtiles().erase(target.htileAddress);
+                gpuCheckedHtiles()[target.htileAddress] = {bytes, recorder, recorder->WriteNoteSerial()};
+            }
+            gpuHtileCheckCount().fetch_add(1, std::memory_order_relaxed);
+            *gpuCheck = std::move(check);
+            return 0;
         }
     }
     std::vector<std::uint32_t> words(bytes / 4u);
@@ -4379,7 +4641,8 @@ VkImageView DepthSurfaceViewWithStencilWriteIntent(const Context& context, const
     ClaimMultisampleTargetMemory(target.address, planeBytes(target.format == VK_FORMAT_D16_UNORM || target.format == VK_FORMAT_D16_UNORM_S8_UINT ? 2u : 4u));
     if (target.stencilAddress != 0u) ClaimMultisampleTargetMemory(target.stencilAddress, planeBytes(1u));
     if (target.htileAddress != 0u) ClaimMultisampleTargetMemory(target.htileAddress, HtileMetadataBytes(target.extent));
-    const auto htileCleared = RoutesToNativeDepthOwner(target) ? VkImageAspectFlags{0} : storeBackClearedHtile(context, target);
+    std::shared_ptr<Buffer> htileCheck;
+    const auto htileCleared = RoutesToNativeDepthOwner(target) ? VkImageAspectFlags{0} : storeBackClearedHtile(context, target, &htileCheck);
     std::lock_guard gpu(GuestMemory::GpuMutex());
     settlePendingHtileClear(context, target.address);
     std::unique_lock lock(surfacesMutex());
@@ -4455,6 +4718,7 @@ VkImageView DepthSurfaceViewWithStencilWriteIntent(const Context& context, const
     if (surface->StencilMirrorable()) surface->SyncStencilFromMemory(stencilResource(target));
     surface->TakeStencilStorage();
     surface->ApplyFastClear();
+    if (htileCheck) surface->ApplyHtileCheck(htileCheck);
     if (stencilTested && surface->samplingActive) surface->RequireStencilProven();
     if (drawnDepth != nullptr && drawnDepth != surface) drawnDepth->written = ++depthWrites;
     surface->written = ++depthWrites;
@@ -5022,6 +5286,14 @@ void ClearDepthSurfaces(VkDevice device) {
         std::lock_guard passesLock(depthToStoragePassesMutex());
         std::erase_if(depthToStoragePasses(), [&](const auto& pass) { return pass->Device() == device; });
     }
+    {
+        std::lock_guard lock(htileReadsMutex());
+        gpuCheckedHtiles().clear();
+    }
+    {
+        std::lock_guard htileLock(htileClearPassesMutex());
+        std::erase_if(htileClearPasses(), [&](const auto& pass) { return pass->Device() == device; });
+    }
     std::unique_lock guardLock(depthGuardMutex());
     const auto removed = std::erase_if(depthGuards(), [&](const auto& range) { return range.device == device; });
     publishDepthGuards(removed != 0);
@@ -5185,6 +5457,10 @@ void RequireNoNativeDepthFeedback_nid_no_patch(const Context& context, const Dep
         if (surface->context.device != context.device || !holdsTarget(surface->target, target)) continue;
         Require(std::none_of(sampled.begin(), sampled.end(), [&](const auto& texture) { return texture != nullptr && surface->Holds(texture.get()); }), "sampling a native multisampled depth target the draw attaches is not implemented");
     }
+}
+
+std::uint64_t GpuHtileChecks() {
+    return gpuHtileCheckCount().load(std::memory_order_relaxed);
 }
 
 VkImageAspectFlags HtileFillClears(std::uint32_t pattern, bool stencilInHtile) {

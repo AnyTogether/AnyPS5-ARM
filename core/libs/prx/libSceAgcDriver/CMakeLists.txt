@@ -213,6 +213,25 @@ add_custom_command(
         VERBATIM
 )
 
+foreach(agcHtileClearShader IN ITEMS "HtileClearCheck;comp;HTILE_CLEAR_CHECK_SPV" "HtileClearApply;frag;HTILE_CLEAR_APPLY_SPV")
+    list(GET agcHtileClearShader 0 agcHtileClearName)
+    list(GET agcHtileClearShader 1 agcHtileClearExtension)
+    list(GET agcHtileClearShader 2 agcHtileClearSymbol)
+    set(agcHtileClearShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${agcHtileClearName}.${agcHtileClearExtension})
+    set(agcHtileClearShaderSpv ${agcTextureDetileGeneratedDir}/${agcHtileClearName}.spv)
+    set(agcHtileClearShaderHeader ${agcTextureDetileGeneratedDir}/${agcHtileClearName}_spv.h)
+    add_custom_command(
+            OUTPUT "${agcHtileClearShaderHeader}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcHtileClearShaderSpv}" "${agcHtileClearShaderSource}"
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcHtileClearShaderSpv} -DOUTPUT=${agcHtileClearShaderHeader}
+            -DSYMBOL=${agcHtileClearSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
+            DEPENDS "${agcHtileClearShaderSource}" glslang-standalone
+            VERBATIM
+    )
+    list(APPEND agcHtileClearShaderHeaders ${agcHtileClearShaderHeader})
+endforeach()
+
 set(agcTextureRepackShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/TextureRepack.comp)
 set(agcTextureRepackShaderSpv ${agcTextureDetileGeneratedDir}/TextureRepack.spv)
 set(agcTextureRepackShaderHeader ${agcTextureDetileGeneratedDir}/TextureRepack_spv.h)
@@ -599,6 +618,7 @@ set(agcDriverSources
         ${agcMultisampleUploadHeader}
         ${agcMultisampleUploadFragHeader}
         ${agcCmaskClearShaderHeader}
+        ${agcHtileClearShaderHeaders}
         ${agcFrameGenHeaders}
         ${agcFsrHeaders}
         ${agcPackedMergeShaderHeader}

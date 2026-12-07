@@ -1,0 +1,52 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) buffer Htile { uint words[]; } htile;
+layout(set = 0, binding = 1, std430) buffer Check {
+    uint aspects;
+    uint draws[8];
+} check;
+
+layout(push_constant) uniform Push {
+    uint base;
+    uint count;
+    uint stencil;
+    uint expand;
+} push;
+
+const uint DepthAspect = 2u;
+const uint StencilAspect = 4u;
+
+uint clearedAspects(uint word) {
+    uint cleared = (word & 0xfu) == 0u ? DepthAspect : 0u;
+    if (push.stencil != 0u && ((word >> 8u) & 0x3u) == 0u) cleared |= StencilAspect;
+    return cleared;
+}
+
+uint expandedWord(uint word, uint cleared) {
+    if (push.stencil == 0u) return (cleared & DepthAspect) != 0u ? 0xfffc000fu : word;
+    if ((cleared & DepthAspect) != 0u) word = (word & 0x3f0u) | 0xfffff00fu;
+    if ((cleared & StencilAspect) != 0u) word |= 0x3f0u;
+    return word;
+}
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (push.expand == 0u) {
+        if (index < push.count) atomicAnd(check.aspects, clearedAspects(htile.words[push.base + index]));
+        return;
+    }
+    const uint cleared = check.aspects;
+    if (index < push.count && cleared != 0u) htile.words[push.base + index] = expandedWord(htile.words[push.base + index], cleared);
+    if (index == 0u) {
+        check.draws[0] = 3u;
+        check.draws[1] = (cleared & DepthAspect) != 0u ? 1u : 0u;
+        check.draws[2] = 0u;
+        check.draws[3] = 0u;
+        check.draws[4] = 3u;
+        check.draws[5] = (cleared & StencilAspect) != 0u ? 1u : 0u;
+        check.draws[6] = 0u;
+        check.draws[7] = 0u;
+    }
+}
