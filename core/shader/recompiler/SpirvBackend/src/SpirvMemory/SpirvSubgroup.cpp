@@ -389,18 +389,24 @@ namespace ShaderRecompiler
         if (control == (control & 3u) * 0x55u) {
             const auto broadcast = state.module.AllocateId();
             state.module.AddFunction(spv::OpGroupNonUniformQuadBroadcast, type, broadcast, ConstantU32(state, spv::ScopeSubgroup), value, ConstantU32(state, control & 3u));
-            return broadcast;
+            return EmitConvergentResult(state, type, broadcast);
         }
         const auto quadLane = EmitBinaryU32(state, spv::OpBitwiseAnd, EmitSubgroupLocalInvocationId(state), ConstantU32(state, 3u));
         const auto shift = EmitBinaryU32(state, spv::OpShiftLeftLogical, quadLane, ConstantU32(state, 1u));
         const auto source = EmitBinaryU32(state, spv::OpBitwiseAnd, EmitBinaryU32(state, spv::OpShiftRightLogical, ConstantU32(state, control), shift), ConstantU32(state, 3u));
+        const auto u32 = TypeU32(state);
+        const bool boolean = type == TypeBool(state);
+        const auto bits = boolean ? Select(state, u32, value, ConstantU32(state, 1u), ConstantU32(state, 0u)) : value;
         std::uint32_t result = 0;
         for (std::uint32_t lane = 0; lane < 4u; ++lane) {
             const auto broadcast = state.module.AllocateId();
-            state.module.AddFunction(spv::OpGroupNonUniformQuadBroadcast, type, broadcast, ConstantU32(state, spv::ScopeSubgroup), value, ConstantU32(state, lane));
-            result = lane == 0u ? broadcast : Select(state, type, Binary(state, spv::OpIEqual, TypeBool(state), source, ConstantU32(state, lane)), broadcast, result);
+            state.module.AddFunction(spv::OpGroupNonUniformQuadBroadcast, u32, broadcast, ConstantU32(state, spv::ScopeSubgroup), bits, ConstantU32(state, lane));
+            const auto picked = Select(state, u32, Binary(state, spv::OpIEqual, TypeBool(state), source, ConstantU32(state, lane)), ConstantU32(state, 0xffffffffu), ConstantU32(state, 0u));
+            const auto term = EmitBinaryU32(state, spv::OpBitwiseAnd, broadcast, picked);
+            result = lane == 0u ? term : EmitBinaryU32(state, spv::OpBitwiseOr, result, term);
         }
-        return result;
+        const auto stored = EmitConvergentResult(state, u32, result);
+        return boolean ? Binary(state, spv::OpINotEqual, TypeBool(state), stored, ConstantU32(state, 0u)) : stored;
     }
 
     std::uint32_t EmitBallotLaneActiveBool(SpirvEmitterState& state, std::uint32_t ballot, std::uint32_t lane) {

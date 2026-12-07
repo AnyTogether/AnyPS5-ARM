@@ -40,6 +40,7 @@
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <set>
+#include <ranges>
 #include <array>
 #include <cstddef>
 #include <cstdlib>
@@ -13182,6 +13183,23 @@ void verifyPixelQuadPermReads() {
     for (std::size_t index = 0; index < swapLanes.size(); ++index) require(swapLanes[index] == index % 4u, "a quad_perm that reads different lanes did not broadcast every lane of the quad in order");
     const auto uniformLanes = broadcastLanes(compile(uniformQuadPerm, true));
     require(uniformLanes.size() * 4u == swapLanes.size() && std::ranges::all_of(uniformLanes, [](std::uint32_t lane) { return lane == 1u; }), "a quad_perm whose four lanes read lane 1 did not read it with one broadcast per read");
+    for (const auto code : {std::span<const std::uint32_t>(quadPerm), std::span<const std::uint32_t>(quadPermRowMask)}) {
+        const auto result = compile(code, true);
+        const auto words = result.spirv.Words();
+        std::set<std::uint32_t> broadcasts;
+        const std::set<spv::Op> carriers{spv::OpBitwiseAnd, spv::OpBitwiseOr, spv::OpBitwiseXor, spv::OpIEqual, spv::OpINotEqual, spv::OpBitcast, spv::OpLogicalAnd, spv::OpLogicalOr, spv::OpLogicalNot, spv::OpSelect};
+        for (std::size_t cursor = 5; cursor < words.size();) {
+            const auto count = words[cursor] >> 16u;
+            require(count != 0 && count <= words.size() - cursor, "quad perm: truncated SPIR-V instruction");
+            const auto opcode = static_cast<spv::Op>(words[cursor] & 0xffffu);
+            const auto carries = [&](std::size_t operand) { return operand < count && broadcasts.contains(words[cursor + operand]); };
+            if (opcode == spv::OpSelect) require(!carries(4) && !carries(5), "a pixel quad_perm read reaches an OpSelect branch before it is stored, which a translator may turn into broadcasts that only some lanes run");
+            if (opcode == spv::OpLogicalAnd || opcode == spv::OpLogicalOr) require(!carries(4), "a pixel quad_perm read is the second operand of a logical operator before it is stored, which a translator may turn into broadcasts that only some lanes run");
+            if (opcode == spv::OpGroupNonUniformQuadBroadcast) broadcasts.insert(words[cursor + 2]);
+            if (carriers.contains(opcode) && std::ranges::any_of(std::views::iota(std::size_t{3}, static_cast<std::size_t>(count)), carries)) broadcasts.insert(words[cursor + 2]);
+            cursor += count;
+        }
+    }
 }
 
 void verifyCubeDepthCompareMode() {
