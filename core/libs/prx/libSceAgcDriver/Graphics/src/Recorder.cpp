@@ -4430,6 +4430,44 @@ void Recorder::KeepHighestIndex(std::uint64_t address, std::size_t bytes, Snapsh
     }
 }
 
+bool Recorder::KnownCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, CompactedIndexResult& result) {
+    const auto found = compactedIndices.find({address, bytes, indexSize, primitiveSize});
+    if (found == compactedIndices.end()) return false;
+    if (found->second.registryGeneration != GuestAllocations::GuestAllocationsGeneration_nid_postfix() || !GuestMemory::UnchangedSince(address, bytes, found->second.generation)) {
+        compactedIndexBytes -= found->first.bytes;
+        compactedIndexRecency.erase(found->second.recent);
+        compactedIndices.erase(found);
+        return false;
+    }
+    compactedIndexRecency.splice(compactedIndexRecency.end(), compactedIndexRecency, found->second.recent);
+    result = found->second.result;
+    return true;
+}
+
+void Recorder::KeepCompactedIndex(std::uint64_t address, std::size_t bytes, std::uint32_t indexSize, std::uint32_t primitiveSize, std::uint64_t generation, std::uint64_t registryGeneration, CompactedIndexResult result) {
+    if (generation == 0 || bytes > CompactedIndexMaxBytes) return;
+    const CompactedIndexKey key{address, bytes, indexSize, primitiveSize};
+    if (const auto found = compactedIndices.find(key); found != compactedIndices.end()) {
+        compactedIndexBytes -= found->first.bytes;
+        compactedIndexRecency.erase(found->second.recent);
+        compactedIndices.erase(found);
+    }
+    while (!compactedIndices.empty() && (compactedIndices.size() >= CompactedIndexMaxEntries || compactedIndexBytes + bytes > CompactedIndexMaxBytes)) {
+        const auto oldest = compactedIndexRecency.front();
+        compactedIndexBytes -= oldest.bytes;
+        compactedIndices.erase(oldest);
+        compactedIndexRecency.pop_front();
+    }
+    compactedIndexRecency.push_back(key);
+    try {
+        compactedIndices.emplace(key, CompactedIndexEntry{generation, registryGeneration, std::prev(compactedIndexRecency.end()), std::move(result)});
+        compactedIndexBytes += bytes;
+    } catch (...) {
+        compactedIndexRecency.pop_back();
+        throw;
+    }
+}
+
 void Recorder::OnComplete(std::function<void()> action) {
     ensureOpen();
     open->completions.push_back(std::move(action));
