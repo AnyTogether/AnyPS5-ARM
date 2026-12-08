@@ -182,7 +182,7 @@ bool Driver::drawEntriesThisDraw() {
     return backoff.use(drawCacheUseful().load(std::memory_order_relaxed));
 }
 
-bool Driver::admitDrawKey(std::uint64_t key, std::uint64_t shape) {
+bool Driver::admitDrawKey(std::uint64_t key, std::uint64_t shape, const DrawRelocationPending& pending) {
     std::lock_guard cacheLock(drawCacheMutex);
     ++drawEntryCounters.admitCalls;
     if (drawCache.contains(key)) {
@@ -192,7 +192,6 @@ bool Driver::admitDrawKey(std::uint64_t key, std::uint64_t shape) {
     if (!drawKeySightings) drawKeySightings.emplace(DrawKeySightingKeys());
     bool seen = drawKeySightings->SeenBefore(key);
     if (seen) ++drawEntryCounters.admitSeen;
-    const auto& pending = drawRelocationPending;
     if (pending.key == key && pending.identity != 0) {
         if (pending.alias != 0) {
             const auto trial = drawRelocationTrials.find(pending.identity);
