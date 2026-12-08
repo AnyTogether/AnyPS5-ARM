@@ -11,8 +11,13 @@ namespace AgcDriver::Graphics {
 
 namespace {
 
-constexpr std::size_t DrainObjects = 512;
-constexpr auto DrainAge = std::chrono::milliseconds(100);
+constexpr std::size_t DrainObjects = 4096;
+constexpr auto DrainAge = std::chrono::seconds(1);
+
+struct Submitted {
+    VkFence fence = VK_NULL_HANDLE;
+    bool known = false;
+};
 
 struct Deferred {
     PFN_vkDestroyBuffer destroyBuffer = nullptr;
@@ -27,6 +32,10 @@ struct Registry {
     std::unordered_map<VkDevice, Deferred> devices;
     std::unordered_map<VkDevice, PFN_vkGetDeviceProcAddr> resolvers;
     PFN_vkGetDeviceProcAddr latest = nullptr;
+    PFN_vkQueueSubmit queueSubmit = nullptr;
+    PFN_vkDestroyFence destroyFence = nullptr;
+    std::unordered_map<VkQueue, Submitted> queues;
+    std::size_t submitting = 0;
 };
 
 Registry& registry() {
@@ -72,10 +81,71 @@ VKAPI_ATTR void VKAPI_CALL deferredFreeMemory(VkDevice device, VkDeviceMemory me
     MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(resolverFor(device)(device, "vkFreeMemory")), device, memory, allocator);
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL trackedQueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    auto& state = registry();
+    PFN_vkQueueSubmit submit = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        submit = state.queueSubmit;
+        ++state.submitting;
+    }
+    const auto result = submit(queue, count, submits, fence);
+    std::lock_guard lock(state.mutex);
+    --state.submitting;
+    if (result == VK_SUCCESS) state.queues[queue] = {fence, fence != VK_NULL_HANDLE};
+    else state.queues[queue].known = false;
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL trackedDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
+    auto& state = registry();
+    PFN_vkDestroyFence destroy = nullptr;
+    {
+        std::lock_guard lock(state.mutex);
+        destroy = state.destroyFence;
+        for (auto& [queue, submitted] : state.queues) {
+            if (fence != VK_NULL_HANDLE && submitted.fence == fence) submitted = {};
+        }
+    }
+    destroy(device, fence, allocator);
+}
+
+PFN_vkVoidFunction trackedSubmissionProc(VkDevice device, const char* name) {
+    const bool submit = std::strcmp(name, "vkQueueSubmit") == 0;
+    if (!submit && std::strcmp(name, "vkDestroyFence") != 0) return nullptr;
+    const auto real = resolverFor(device)(device, name);
+    if (real == nullptr) return nullptr;
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    if (submit) {
+        const auto function = reinterpret_cast<PFN_vkQueueSubmit>(real);
+        if (state.queueSubmit != nullptr && state.queueSubmit != function) return real;
+        state.queueSubmit = function;
+        return reinterpret_cast<PFN_vkVoidFunction>(&trackedQueueSubmit);
+    }
+    const auto function = reinterpret_cast<PFN_vkDestroyFence>(real);
+    if (state.destroyFence != nullptr && state.destroyFence != function) return real;
+    state.destroyFence = function;
+    return reinterpret_cast<PFN_vkVoidFunction>(&trackedDestroyFence);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL submissionTrackingProc(VkDevice device, const char* name) {
+    if (const auto tracked = trackedSubmissionProc(device, name)) return tracked;
+    return resolverFor(device)(device, name);
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL deferringDeviceProc(VkDevice device, const char* name) {
     if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&deferredDestroyBuffer);
     if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&deferredFreeMemory);
-    return resolverFor(device)(device, name);
+    return submissionTrackingProc(device, name);
+}
+
+bool queuesIdle(VkDevice device, PFN_vkGetFenceStatus fenceStatus, const Registry& state) {
+    if (state.submitting != 0 || state.devices.size() != 1) return false;
+    for (const auto& [queue, submitted] : state.queues) {
+        if (!submitted.known || fenceStatus(device, submitted.fence) != VK_SUCCESS) return false;
+    }
+    return true;
 }
 
 }
@@ -100,23 +170,36 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
     {
         std::lock_guard lock(state.mutex);
         const auto found = state.devices.find(context.device);
-        if (found == state.devices.end()) return;
-        const auto objects = found->second.buffers.size() + found->second.memory.size();
-        if (objects == 0 || (objects < DrainObjects && now - found->second.oldest < DrainAge)) return;
+        if (found == state.devices.end() || (found->second.buffers.empty() && found->second.memory.empty())) return;
     }
-    const auto idle = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
-    if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) throw std::runtime_error("AGC graphics: vkQueueWaitIdle before destroying deferred objects: Vulkan result " + std::to_string(idle));
-    Deferred taken;
+    const auto fenceStatus = context.Function<PFN_vkGetFenceStatus>("vkGetFenceStatus");
+    const auto waitIdle = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle");
+    const auto take = [&](Deferred& deferred) {
+        Deferred taken;
+        taken.destroyBuffer = deferred.destroyBuffer;
+        taken.freeMemory = deferred.freeMemory;
+        taken.buffers.swap(deferred.buffers);
+        taken.memory.swap(deferred.memory);
+        destroyAll(context.device, taken);
+    };
     {
         std::lock_guard lock(state.mutex);
         const auto found = state.devices.find(context.device);
         if (found == state.devices.end()) return;
-        taken.destroyBuffer = found->second.destroyBuffer;
-        taken.freeMemory = found->second.freeMemory;
-        taken.buffers.swap(found->second.buffers);
-        taken.memory.swap(found->second.memory);
+        auto& deferred = found->second;
+        const auto objects = deferred.buffers.size() + deferred.memory.size();
+        if (objects == 0) return;
+        if (queuesIdle(context.device, fenceStatus, state)) {
+            take(deferred);
+            return;
+        }
+        if (objects < DrainObjects && now - deferred.oldest < DrainAge) return;
     }
-    destroyAll(context.device, taken);
+    const auto idle = waitIdle(context.queue);
+    if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) throw std::runtime_error("AGC graphics: vkQueueWaitIdle before destroying deferred objects: Vulkan result " + std::to_string(idle));
+    std::lock_guard lock(state.mutex);
+    const auto found = state.devices.find(context.device);
+    if (found != state.devices.end()) take(found->second);
 }
 
 void DestroyDeferredObjects(VkDevice device) noexcept {
@@ -130,6 +213,10 @@ void DestroyDeferredObjects(VkDevice device) noexcept {
         state.devices.erase(found);
     }
     destroyAll(device, taken);
+}
+
+PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction() {
+    return &submissionTrackingProc;
 }
 
 bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory) {
