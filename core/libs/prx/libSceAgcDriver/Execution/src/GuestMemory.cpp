@@ -4488,6 +4488,29 @@ void ReadCommittedUnsynced(std::uint64_t address, std::span<std::byte> destinati
     copyCommitted(address, destination);
 }
 
+std::optional<bool> CommittedElementsUniform(std::uint64_t address, std::size_t bytes, std::size_t stride, std::size_t elementBytes) {
+#ifdef _WIN32
+    static_cast<void>(address);
+    static_cast<void>(bytes);
+    static_cast<void>(stride);
+    static_cast<void>(elementBytes);
+    return std::nullopt;
+#else
+    if (bytes == 0 || stride == 0 || elementBytes == 0 || elementBytes > stride) return std::nullopt;
+    GuardRead(address, bytes);
+    if (!Accessible(reinterpret_cast<const void*>(address), bytes)) return std::nullopt;
+    FlushGpuWrites(address, bytes);
+    const auto elements = bytes / stride;
+    const TimedAccess timed(CounterRead, elements * elementBytes);
+    CountReadCaller(__builtin_return_address(0));
+    const auto* first = reinterpret_cast<const std::byte*>(address);
+    for (std::size_t index = 1; index < elements; ++index) {
+        if (std::memcmp(first, first + index * stride, elementBytes) != 0) return false;
+    }
+    return true;
+#endif
+}
+
 bool EqualsCommitted(std::uint64_t address, std::span<const std::byte> bytes) {
     if (bytes.empty()) return true;
     FlushGpuWrites(address, bytes.size());

@@ -876,9 +876,11 @@ bool ProvedSingleUniform(const GuestTextureResource& resource, std::uint64_t gue
     if (proof.generation != 0 && proof.address == resource.baseAddress && proof.bytes == guestBytes && proof.format == resource.format && collected != 0 && GuestMemory::UnchangedSince(resource.baseAddress, static_cast<std::size_t>(guestBytes), proof.generation)) return proof.uniform;
     std::byte first[16]{};
     bool uniform = true;
-    std::vector<std::byte> buffer(std::min<std::uint64_t>(guestBytes, std::uint64_t(1) << 20));
-    {
-        const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::TextureRead);
+    const GuestMemory::ReadSiteScope site(GuestMemory::ReadSite::TextureRead);
+    const auto direct = GuestMemory::CommittedElementsUniform(resource.baseAddress, static_cast<std::size_t>(blocks) * KeyBytes, KeyBytes, bytes);
+    if (direct.has_value()) uniform = *direct;
+    else {
+        std::vector<std::byte> buffer(std::min<std::uint64_t>(guestBytes, std::uint64_t(1) << 20));
         GuestMemory::ReadCommitted(resource.baseAddress, std::span(first, bytes));
         for (std::size_t block = 1; block < blocks && uniform;) {
             const auto offset = block * KeyBytes;
