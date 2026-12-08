@@ -2,6 +2,8 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_TEXTUREDETILER_HPP
 
 #include <array>
+#include <atomic>
+#include <functional>
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestTextureResource.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
@@ -66,8 +68,15 @@ namespace AgcDriver::Graphics {
         void BeginBatch();
         void DispatchCmaskClear(VkCommandBuffer commands, VkBuffer cmask, std::uint64_t cmaskOffset, std::size_t cmaskBytes, VkImageView view, std::uint32_t width, std::uint32_t height, std::uint32_t elementBytes, const std::array<std::uint32_t, 2>& clearWords, bool write);
         std::uint32_t CmaskErrors();
+        static constexpr VkDeviceSize HtileCheckBytes = 36;
+        static constexpr VkDeviceSize HtileCheckDepthDraw = 4;
+        static constexpr VkDeviceSize HtileCheckStencilDraw = 20;
+        void DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile, std::uint64_t htileOffset, std::size_t htileBytes, bool stencilInHtile, VkBuffer check);
         void DispatchMultisampleReadback(VkCommandBuffer commands, VkFormat format, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, VkImageView arrayView, std::uint32_t width, std::uint32_t height, std::uint32_t layers, std::uint32_t fragments, std::uint32_t firstElement, std::uint32_t elements);
         void DispatchMultisampleImage(VkCommandBuffer commands, std::uint32_t elementBytes, VkBuffer source, std::uint64_t offset, std::uint64_t bytes, VkImageView arrayView, std::uint32_t width, std::uint32_t height, std::uint32_t layers, std::uint32_t fragments, std::uint32_t firstElement, std::uint32_t elements);
+        void DispatchDepthConvert(VkCommandBuffer commands, VkBuffer source, std::uint64_t sourceOffset, VkBuffer destination, std::uint64_t destinationOffset, std::uint32_t width, std::uint32_t rows, std::uint32_t sourceRowPitchBytes, std::uint32_t destinationRowPitchBytes, VkFormat depthFormat, bool toDepth, const std::function<void(std::function<void()>)>& registerValidation);
+        void BeginStandaloneBatch();
+        void EndStandaloneBatch();
 
     private:
         friend struct TextureDetilerTestAccess;
@@ -82,6 +91,7 @@ namespace AgcDriver::Graphics {
         struct DescriptorRing {
             std::vector<VkDescriptorPool> pools;
             std::vector<std::uint64_t> serials;
+            std::vector<bool> standaloneUsers;
             std::size_t current = 0;
             std::uint32_t used = 0;
         };
@@ -104,6 +114,9 @@ namespace AgcDriver::Graphics {
         VkPipeline cmaskPipeline = VK_NULL_HANDLE;
         DescriptorRing cmaskDescriptorSets;
         std::unique_ptr<Buffer> cmaskErrors;
+        VkDescriptorSetLayout htileCheckDescriptorLayout = VK_NULL_HANDLE;
+        VkPipelineLayout htileCheckPipelineLayout = VK_NULL_HANDLE;
+        VkPipeline htileCheckPipeline = VK_NULL_HANDLE;
         VkDescriptorSetLayout imageDescriptorLayout = VK_NULL_HANDLE;
         VkPipelineLayout imagePipelineLayout = VK_NULL_HANDLE;
         VkShaderModule imageModule = VK_NULL_HANDLE;
@@ -118,6 +131,12 @@ namespace AgcDriver::Graphics {
         std::vector<std::pair<std::uint32_t, VkPipeline>> readbackPipelines;
         DescriptorRing readbackDescriptorSets;
         VkShaderModule multisampleUploadModule = VK_NULL_HANDLE;
+        VkShaderModule depthConvertModule = VK_NULL_HANDLE;
+        VkPipeline depthConvertPipeline = VK_NULL_HANDLE;
+        VkDescriptorSetLayout depthConvertDescriptorLayout = VK_NULL_HANDLE;
+        VkPipelineLayout depthConvertPipelineLayout = VK_NULL_HANDLE;
+        DescriptorRing depthConvertDescriptorSets;
+        std::atomic<std::uint32_t> standaloneBatches{0};
         std::vector<std::pair<Recorder*, std::uint64_t>> recorders;
     };
 

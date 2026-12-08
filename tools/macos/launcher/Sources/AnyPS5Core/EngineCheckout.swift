@@ -526,8 +526,8 @@ public final class EngineGit: @unchecked Sendable {
         do {
             try fileManager.createDirectory(at: fresh.appendingPathComponent("libs"), withIntermediateDirectories: true)
             try fileManager.copyItem(at: checkout.relinker, to: fresh.appendingPathComponent("relinker"))
-            for name in try fileManager.contentsOfDirectory(atPath: checkout.libraries.path).sorted() where name.hasSuffix(".prx") {
-                try fileManager.copyItem(at: checkout.libraries.appendingPathComponent(name), to: fresh.appendingPathComponent("libs/" + name))
+            for library in try Toolkit.bundledLibraries(in: checkout.libraries) {
+                try fileManager.copyItem(at: library, to: fresh.appendingPathComponent("libs/" + library.lastPathComponent))
             }
             try fileManager.copyItem(at: vulkanFrom.vulkan, to: fresh.appendingPathComponent("vulkan"))
             try fileManager.createDirectory(at: fresh.appendingPathComponent("patches"), withIntermediateDirectories: true)

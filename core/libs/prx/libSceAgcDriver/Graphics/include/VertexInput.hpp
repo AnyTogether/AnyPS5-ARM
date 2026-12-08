@@ -119,6 +119,16 @@ inline bool VertexFetchOutOfRange(const ShaderRecompiler::VertexAttribute& attri
     return records == 0;
 }
 
+inline bool VertexFetchUsesZeroBuffer(const ShaderRecompiler::VertexAttribute& attribute) {
+    const auto stride = (attribute.resource.fields[1] >> 16u) & 0x3fffu;
+    return VertexFetchOutOfRange(attribute) || (!NullVertexDescriptor(attribute) && stride != 0 && attribute.resource.fields[2] == 0 && VertexBufferOutOfBoundsSelect(attribute) == 0u);
+}
+
+inline bool VertexFetchNeedsResolvedIndex(const ShaderRecompiler::VertexAttribute& attribute) {
+    const auto stride = (attribute.resource.fields[1] >> 16u) & 0x3fffu;
+    return !NullVertexDescriptor(attribute) && stride != 0 && attribute.resource.fields[2] == 0 && VertexBufferOutOfBoundsSelect(attribute) == 1u;
+}
+
 inline VertexFormat ZeroVertexFormat(const ShaderRecompiler::VertexAttribute& attribute) {
     const auto decoded = DecodeVertexFormat(attribute);
     const auto format = std::strcmp(decoded.scalar, "u32") == 0 ? VK_FORMAT_R32G32B32A32_UINT : std::strcmp(decoded.scalar, "i32") == 0 ? VK_FORMAT_R32G32B32A32_SINT : VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -126,7 +136,7 @@ inline VertexFormat ZeroVertexFormat(const ShaderRecompiler::VertexAttribute& at
 }
 
 inline bool ZeroVertexChangesLayout(const ShaderRecompiler::VertexAttribute& attribute) {
-    return VertexFetchOutOfRange(attribute) && (((attribute.resource.fields[1] >> 16u) & 0x3fffu) != 0 || DecodeVertexFormat(attribute).format != ZeroVertexFormat(attribute).format);
+    return VertexFetchUsesZeroBuffer(attribute) && (((attribute.resource.fields[1] >> 16u) & 0x3fffu) != 0 || DecodeVertexFormat(attribute).format != ZeroVertexFormat(attribute).format);
 }
 
 inline std::string VertexAttributeSignature(const ShaderRecompiler::VertexAttribute& attribute) {
@@ -195,7 +205,7 @@ inline VertexInputLayout BuildVertexInputLayout(const Context& context, std::spa
     result.attributes.reserve(attributes.size());
     for (const auto& attribute : attributes) {
         const auto& fields = attribute.resource.fields;
-        const auto zero = VertexFetchOutOfRange(attribute);
+        const auto zero = VertexFetchUsesZeroBuffer(attribute);
         const auto format = zero ? ZeroVertexFormat(attribute) : DecodeVertexFormat(attribute);
         const auto duplicate = std::any_of(result.attributes.begin(), result.attributes.end(), [&](const auto& described) { return described.location == attribute.location; });
         Require(attribute.location < context.limits.maxVertexInputAttributes && !duplicate, "invalid or duplicate vertex attribute location");
@@ -228,7 +238,7 @@ inline VertexInputLayout BuildVertexInputLayout(const Context& context, std::spa
 
 inline void ValidateVertexAddresses(std::span<const ShaderRecompiler::VertexAttribute> attributes) {
     for (const auto& attribute : attributes) {
-        if (NullVertexDescriptor(attribute) || VertexFetchOutOfRange(attribute)) continue;
+        if (NullVertexDescriptor(attribute) || VertexFetchUsesZeroBuffer(attribute)) continue;
         const auto& fields = attribute.resource.fields;
         const auto address = fields[0] | (static_cast<std::uint64_t>(fields[1] & 0xffffu) << 32u);
         if (address == 0 || address % DecodeVertexFormat(attribute).alignment != 0) Require(false, "unaligned vertex buffer");
@@ -508,30 +518,43 @@ inline std::optional<DrawIndexBounds> DrawIndexRange(std::span<const std::byte> 
     return indexSize == 2 ? DrawIndexBoundsOf<std::uint16_t>(indices, skipRestart) : DrawIndexBoundsOf<std::uint32_t>(indices, skipRestart);
 }
 
-inline std::uint32_t CompactListRestart(std::span<std::byte> indices, std::uint32_t indexSize, std::uint32_t primitiveSize) {
-    Require(indexSize == 2 || indexSize == 4, "unsupported index size");
-    Require(primitiveSize != 0, "invalid list primitive size");
-    const auto restartIndex = indexSize == 2 ? 0xffffu : 0xffffffffu;
-    std::size_t written = 0;
-    std::size_t primitiveStart = 0;
-    for (std::size_t offset = 0; offset + indexSize <= indices.size(); offset += indexSize) {
-        std::uint32_t index = 0;
-        if (indexSize == 2) {
-            std::uint16_t value = 0;
-            std::memcpy(&value, indices.data() + offset, sizeof(value));
-            index = value;
-        } else {
-            std::memcpy(&index, indices.data() + offset, sizeof(index));
+template <typename TIndex>
+inline std::uint32_t CompactListRestartOf(std::span<std::byte> indices, std::uint32_t primitiveSize) {
+    constexpr auto restartIndex = std::numeric_limits<TIndex>::max();
+    const std::size_t count = indices.size() / sizeof(TIndex);
+    auto* data = indices.data();
+    std::size_t firstRestart = count;
+    for (std::size_t i = 0; i < count; ++i) {
+        TIndex index;
+        std::memcpy(&index, data + i * sizeof(TIndex), sizeof(TIndex));
+        if (index == restartIndex) {
+            firstRestart = i;
+            break;
         }
+    }
+    if (firstRestart == count) {
+        return static_cast<std::uint32_t>((count / primitiveSize) * primitiveSize);
+    }
+    std::size_t primitiveStart = (firstRestart / primitiveSize) * primitiveSize;
+    std::size_t written = primitiveStart;
+    for (std::size_t i = firstRestart + 1; i < count; ++i) {
+        TIndex index;
+        std::memcpy(&index, data + i * sizeof(TIndex), sizeof(TIndex));
         if (index == restartIndex) {
             written = primitiveStart;
             continue;
         }
-        std::memmove(indices.data() + written * indexSize, indices.data() + offset, indexSize);
+        if (written != i) std::memcpy(data + written * sizeof(TIndex), &index, sizeof(TIndex));
         ++written;
         if (written - primitiveStart == primitiveSize) primitiveStart = written;
     }
     return static_cast<std::uint32_t>(primitiveStart);
+}
+
+inline std::uint32_t CompactListRestart(std::span<std::byte> indices, std::uint32_t indexSize, std::uint32_t primitiveSize) {
+    Require(indexSize == 2 || indexSize == 4, "unsupported index size");
+    Require(primitiveSize != 0, "invalid list primitive size");
+    return indexSize == 2 ? CompactListRestartOf<std::uint16_t>(indices, primitiveSize) : CompactListRestartOf<std::uint32_t>(indices, primitiveSize);
 }
 
 inline std::vector<std::uint32_t> MeshRestartTable(std::span<const std::byte> indices, std::uint32_t indexSize) {
@@ -641,11 +664,17 @@ inline std::vector<std::uint32_t> LastVertexFirstList(VkPrimitiveTopology topolo
     return list;
 }
 
-inline std::vector<std::size_t> SoloZeroPaddedFetchIndices(const std::vector<VertexFetch>& fetches, const std::vector<std::size_t>& fetchValid) {
-    Require(fetchValid.size() == fetches.size(), "fetch validity does not match the fetch count");
+inline std::vector<std::size_t> SoloZeroPaddedFetchIndices(const std::vector<VertexFetch>& fetches, const std::vector<std::size_t>& fetchValid, const std::vector<std::uint64_t>& fetchBindingEnd) {
+    Require(fetchValid.size() == fetches.size() && fetchBindingEnd.size() == fetches.size(), "fetch validity and binding ends must match the fetch count");
+    const auto plan = PlanVertexCopies(fetches);
     std::vector<std::size_t> solo;
     for (std::size_t i = 0; i < fetches.size(); ++i) {
-        if (fetchValid[i] < fetches[i].end - fetches[i].begin) solo.push_back(i);
+        const auto& fetch = fetches[i];
+        const auto bindingEnd = fetchBindingEnd[i];
+        Require(bindingEnd >= fetch.end, "a vertex binding ends before its fetch extent");
+        const auto fetchBytes = static_cast<std::size_t>(fetch.end - fetch.begin);
+        const auto mergedEnd = plan.copies[plan.copyOf[i]].second;
+        if (fetchValid[i] < fetchBytes || mergedEnd > bindingEnd) solo.push_back(i);
     }
     return solo;
 }

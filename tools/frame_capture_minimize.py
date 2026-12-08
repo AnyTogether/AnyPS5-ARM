@@ -160,11 +160,8 @@ def drain_replay_group(process):
             except ProcessLookupError:
                 return
             except PermissionError:
-                # macOS answers EPERM instead of ESRCH once every member left in the group is a
-                # zombie its new parent has not reaped yet: the SIGKILL above reached them all.
                 if sys.platform != "darwin":
                     raise
-                return
             if time.monotonic() >= deadline:
                 raise RuntimeError("replay process group remains after termination")
             time.sleep(0.02)
@@ -472,7 +469,7 @@ def main(argv=None):
         return 2
     try:
         pattern = re.compile(args.match_regex)
-    except re.error as error:
+    except (re.error, RecursionError, OverflowError) as error:
         print(f"invalid --match-regex: {error}", file=sys.stderr)
         return 2
     minimizer = Minimizer(args, pattern)

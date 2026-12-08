@@ -926,7 +926,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     std::string buffer;
     Writer writer(buffer);
     writer.WriteU32(0x41505335u);
-    writer.WriteU32(65u);
+    writer.WriteU32(67u);
     writeShaderBinary(writer, request.shader);
     writeGuestContext(writer, request.context);
     writeSpirvTarget(writer, request.target);
@@ -981,6 +981,18 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     writer.WriteBool(request.target.fixedPushSlots);
     writer.WriteBool(request.target.spannedAnySubgroup);
     writer.WriteU32Span(request.context.splitState);
+    writer.WriteBool(request.target.windowSelects);
+    writer.WriteBool(request.context.convertedSamples);
+    writer.WriteBool(request.context.layerRowSamples);
+    writer.WriteBool(request.target.robustBufferAccess2);
+    writer.WriteBool(request.target.exactRobustLoads);
+    writer.WriteBool(request.target.waveLdsMemoryBarriers);
+    writer.WriteBool(request.target.deviceScopeLdsMemoryBarriers);
+    writer.WriteBool(request.target.ldsLockFences);
+    writer.WriteBool(request.target.deviceAtomicWorkgroupMemoryBarriers);
+    writer.WriteBool(request.target.meshWindowBuffer);
+    writer.WriteBool(request.target.float16HostNans);
+    writer.WriteBool(request.target.meshInlineFunctions);
     if (request.graphics.has_value() && request.graphics->emulateBarycentrics) writer.WriteBool(true);
     writer.WriteU32(request.target.subgroupStages);
     writer.WriteBool(request.target.meshAsCompute);
@@ -992,7 +1004,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     Reader reader(decoded);
     if (reader.ReadU32() != 0x41505335u) throw std::runtime_error("invalid recompile request signature");
     const auto version = reader.ReadU32();
-    if (version < 1u || version > 65u || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
+    if (version < 1u || version > 67u || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
     DeserializedRequest result{};
     result.request.shader = readShaderBinary(reader, result.shaderCode, result.shaderHeader);
     result.request.context = readGuestContext(reader, result, version);
@@ -1078,17 +1090,31 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.splitState = reader.ReadU32Vector();
         result.request.context.splitState = result.splitState;
     }
+    if (version >= 65u) result.request.target.windowSelects = reader.ReadBool();
+    if (version >= 66u) {
+        result.request.context.convertedSamples = reader.ReadBool();
+        result.request.context.layerRowSamples = reader.ReadBool();
+        result.request.target.robustBufferAccess2 = reader.ReadBool();
+        result.request.target.exactRobustLoads = reader.ReadBool();
+        result.request.target.waveLdsMemoryBarriers = reader.ReadBool();
+        result.request.target.deviceScopeLdsMemoryBarriers = reader.ReadBool();
+        result.request.target.ldsLockFences = reader.ReadBool();
+        result.request.target.deviceAtomicWorkgroupMemoryBarriers = reader.ReadBool();
+        result.request.target.meshWindowBuffer = reader.ReadBool();
+        result.request.target.float16HostNans = reader.ReadBool();
+        result.request.target.meshInlineFunctions = reader.ReadBool();
+    }
     // Upstream's version 63 field, the emulated barycentrics flag, is written only when it is set. From
-    // version 65 the fork's fields follow it (a U32 and a bool), so it is there when more than those remain.
-    const std::uint64_t forkTailBytes = version >= 65u ? 5u : 0u;
+    // version 67 the fork's fields follow it (a U32 and a bool), so it is there when more than those remain.
+    const std::uint64_t forkTailBytes = version >= 67u ? 5u : 0u;
     if (version >= 63u && reader.Remaining() > forkTailBytes) {
         if (!reader.ReadBool()) throw std::runtime_error("RequestSerializer: a written emulated barycentrics flag is clear");
         if (!result.request.graphics.has_value()) throw std::runtime_error("RequestSerializer: emulated barycentrics without a graphics context");
         result.request.graphics->emulateBarycentrics = true;
     }
-    // The fork's fields, version 65 on (after upstream's 64). The fork's earlier versions 49, 54, 55, 63 and 64
-    // (ours after upstream's 48, 53, 54, 62 and 63) collide with upstream's and are read as upstream's.
-    if (version >= 65u) {
+    // The fork's fields, version 67 on (after upstream's 66). The fork's earlier versions 49, 54, 55, 63, 64 and 65
+    // (ours after upstream's 48, 53, 54, 62, 63 and 64) collide with upstream's and are read as upstream's.
+    if (version >= 67u) {
         result.request.target.subgroupStages = reader.ReadU32();
         result.request.target.meshAsCompute = reader.ReadBool();
     }

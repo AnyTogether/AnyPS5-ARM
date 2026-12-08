@@ -107,7 +107,7 @@ final class Converter {
         try fileManager.copyItem(at: relinked.appendingPathComponent("eboot"), to: macOS.appendingPathComponent("eboot"))
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macOS.appendingPathComponent("eboot").path)
         try fileManager.createSymbolicLink(atPath: macOS.appendingPathComponent("app0").path, withDestinationPath: "../Resources/game/app0")
-        for library in try fileManager.contentsOfDirectory(at: toolkit.libraries, includingPropertiesForKeys: nil) where library.pathExtension == "prx" {
+        for library in try fileManager.contentsOfDirectory(at: toolkit.libraries, includingPropertiesForKeys: nil) where library.pathExtension == "prx" || library.lastPathComponent == "libmimalloc.dylib" {
             try fileManager.copyItem(at: library, to: macOS.appendingPathComponent("libs").appendingPathComponent(library.lastPathComponent))
         }
         for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {

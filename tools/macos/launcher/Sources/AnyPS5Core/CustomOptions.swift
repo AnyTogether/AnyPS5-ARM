@@ -80,7 +80,7 @@ public enum CustomRelinkerOptions {
     /// The options with a switch of their own on the page (RelinkerFlag).
     public static let switched: Set<String> = Set(RelinkerFlag.allCases.map(\.rawValue))
     /// Options that take the next word as their value.
-    public static let withValue: Set<String> = ["--exclude-sce-module", "--windows-fixed-base", "--linux-fixed-base", "--macos-fixed-base"]
+    public static let withValue: Set<String> = ["--exclude-sce-module", "--executable-module", "--windows-fixed-base", "--linux-fixed-base", "--macos-fixed-base"]
     /// Options that stand alone.
     public static let plain: Set<String> = [
         "--windows-diagnostics", "--frame-red-zone", "--omit-unavailable-dependencies", "--registry",
