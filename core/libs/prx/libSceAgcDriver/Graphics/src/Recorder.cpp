@@ -2089,6 +2089,15 @@ bool Recorder::QueuedLabelsPending() {
     return !labelTableOwner->queuedLabels.empty() || std::any_of(recorded.begin(), recorded.end(), [](const auto& entry) { return entry.second.batch == nullptr; });
 }
 
+bool Recorder::RecordQueuedLabelsOver(std::uint64_t address, std::size_t bytes) {
+    if (!QueuedLabelsOnThread::Get() || !QueuedLabelOverlaps(address, bytes)) return true;
+    if (completionDepth() != 0) return false;
+    auto* record = queuedLabelRecorder.load(std::memory_order_acquire);
+    if (record == nullptr) return false;
+    record();
+    return !QueuedLabelOverlaps(address, bytes);
+}
+
 void Recorder::SetQueuedLabelRecorder(void (*recorder)()) {
     queuedLabelRecorder.store(recorder, std::memory_order_release);
 }

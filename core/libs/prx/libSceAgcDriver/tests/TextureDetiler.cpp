@@ -31,6 +31,7 @@ struct Push {
     std::uint32_t rowBegin;
     std::uint32_t pipeBankXor;
     std::uint32_t splitStride;
+    std::uint32_t singlePhase;
 };
 
 Push decodePush(const std::vector<std::byte>& bytes) {
@@ -85,9 +86,15 @@ void RunTextureDetilerTests(const Context& context, const TextureDetilerTestAcce
     Require(push.elementBytes == 4, "push constant element size changed");
     Require(push.rangeBegin == 0 && push.rangeEnd == 0xffffffffu && push.tiledBase == 0 && push.linearBase == 0, "a whole-mip dispatch must move every element out of whole buffers");
     Require(push.columnBegin == 0 && push.rowBegin == 0, "a whole-mip dispatch starts at the mip's origin");
+    Require(push.singlePhase == 0xffffffffu, "a dispatch without single-block expansion must leave it off");
     Require(capture.sourceBuffer == source && capture.destinationBuffer == destination, "dispatch bound the wrong source or destination buffer");
     Require(capture.sourceOffset == 16 && capture.sourceRange == 68, "source descriptor offset or range computed incorrectly");
     Require(capture.destinationOffset == 32 && capture.destinationRange == 56, "destination descriptor offset or range computed incorrectly");
+
+    detiler.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, false, 0, false, {.singleBlocks = true, .singleBlockOffset = 300});
+    push = decodePush(access.lastDispatch().pushConstants);
+    Require(push.singlePhase == 40, "single-block expansion must align blocks to the surface: offset 300 read from descriptor byte 4");
+    reject([&] { detiler.Dispatch(commands, TextureTileMode::kStandard4KB, 4, source, 20, destination, 40, layout, true, 0, false, {.singleBlocks = true}); }, "single-block expansion applies to detiling only");
 
     const auto pipelinesAfterFirst = access.pipelineCount();
     Require(pipelinesAfterFirst == 1, "the first dispatch must create exactly one compute pipeline");

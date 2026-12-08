@@ -69,7 +69,12 @@ layout(push_constant) uniform Push {
     uint rowBegin;
     uint pipeBankXor;
     uint splitStride;
+    uint singlePhase;
 } params;
+
+uint singleBlockSource(uint src) {
+    return params.singlePhase == 0xffffffffu ? src : src - ((src + params.singlePhase) & 255u);
+}
 
 uint equationBit(uint mask, uvec2 p) {
     uint selected = (p.x & (mask & 0xfffu)) ^ ((p.y << 12) & (mask & 0xfff000u)) ^ ((params.slice << 24) & (mask & 0xff000000u));
@@ -227,6 +232,7 @@ bool locate(uvec2 p, out uint src, out uint dst, out uint ranged) {
             dst = params.dstBase + linearOffset - params.linearBase;
         }
 #endif
+        src = singleBlockSource(src);
         return true;
     }
 
@@ -263,6 +269,7 @@ bool locate(uvec2 p, out uint src, out uint dst, out uint ranged) {
         dst = params.dstBase + linearOffset;
     }
 #endif
+    src = singleBlockSource(src);
     return true;
 }
 

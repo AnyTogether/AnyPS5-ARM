@@ -3900,6 +3900,16 @@ std::vector<bool> StorageTexture::cpuUploadLayers(const std::vector<bool>& units
     return selected;
 }
 
+bool StorageTexture::singleKeysOnGpu(const std::vector<bool>* layers) const {
+    static const bool enabled = std::getenv("APS5_NO_SINGLE_KEYS_ON_GPU") == nullptr;
+    if (!enabled || uploadedKeys != DccKeys::ClearSingle || layers != nullptr || !SingleKeysReadable(descriptor)) return false;
+    const auto bytes = static_cast<std::size_t>(guestBytes);
+    auto* recorder = Recorder::Active();
+    if (recorder == nullptr || !recorder->GuestWritesPendingIn(descriptor.baseAddress, bytes) || !GuestMemory::Watched(descriptor.baseAddress, bytes) || AnyShadowedOverlaps(descriptor.baseAddress, bytes)) return false;
+    if (HostImportFor(context, descriptor.baseAddress, bytes) == nullptr) return false;
+    return Recorder::RecordQueuedLabelsOver(descriptor.baseAddress, bytes);
+}
+
 void StorageTexture::upload(const std::vector<bool>* layers) {
     const bool profile = LookupOutcomes::Profiled();
     const auto start = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -3945,7 +3955,8 @@ void StorageTexture::upload(const std::vector<bool>* layers) {
     filledKeys = DccKeys::Uncompressed;
     VkClearColorValue clearValue{};
     const bool fastClear = IsDccClear(uploadedKeys) || uploadedKeys == DccKeys::ClearSingle;
-    if (fastClear && (ClearColorFor(storageFormat, uploadedKeys, clearValue) || SingleKeyColorFor(descriptor, guestBytes, now, singleProof, storageFormat, uploadedKeys, clearValue))) {
+    const bool singleOnGpu = singleKeysOnGpu(layers);
+    if (fastClear && (ClearColorFor(storageFormat, uploadedKeys, clearValue) || (!singleOnGpu && SingleKeyColorFor(descriptor, guestBytes, now, singleProof, storageFormat, uploadedKeys, clearValue)))) {
         // A fast-cleared surface is cleared on the GPU; its texel memory is neither read nor filled.
         // The clear is recorded into the open batch like a direct upload (the image kept by it): a
         // batch of its own submitted the recorder's work first and waited for all of it, 25-40 ms
@@ -4005,9 +4016,9 @@ void StorageTexture::upload(const std::vector<bool>* layers) {
         return;
     }
     std::vector<ImportSegment> segments;
-    if (uploadedKeys == DccKeys::Uncompressed) {
+    if (uploadedKeys == DccKeys::Uncompressed || singleOnGpu) {
         if (const auto* whole = HostImportFor(context, descriptor.baseAddress, static_cast<std::size_t>(guestBytes))) segments.push_back({whole, descriptor.baseAddress, descriptor.baseAddress + guestBytes});
-        else if (blockUnits) segments = importSegments();
+        else if (blockUnits && !singleOnGpu) segments = importSegments();
     }
     if (!segments.empty()) {
         const auto* import = segments.front().import;
@@ -4089,7 +4100,7 @@ void StorageTexture::upload(const std::vector<bool>* layers) {
                 for (std::uint32_t level = 0; level < mips.size(); ++level) {
                     if (!geometry.HasLayer(level, layer)) continue;
                     const auto& mip = mips[level];
-                    detiler.DispatchImage(commands, descriptor.tileMode, elementBytes, import->buffer, importOffset + geometry.GuestOffset(layer, mip), elementLayerView(level, layer), mip, false, layer, {.pipeBankXor = descriptor.pipeBankXor});
+                    detiler.DispatchImage(commands, descriptor.tileMode, elementBytes, import->buffer, importOffset + geometry.GuestOffset(layer, mip), elementLayerView(level, layer), mip, false, layer, {.pipeBankXor = descriptor.pipeBankXor, .singleBlocks = singleOnGpu, .singleBlockOffset = geometry.GuestOffset(layer, mip)});
                 }
             }
             recordDirectUploadDone(commands);
@@ -4108,7 +4119,7 @@ void StorageTexture::upload(const std::vector<bool>* layers) {
             for (std::uint32_t level = 0; level < mips.size(); ++level) {
                 if (!geometry.HasLayer(level, layer)) continue;
                 const auto& mip = mips[level];
-                detiler.Dispatch(commands, descriptor.tileMode, elementBytes, import->buffer, importOffset + geometry.GuestOffset(layer, mip), linear->Handle(), geometry.LinearLayerOffset(layer) + mip.linearOffset, mip, false, layer, geometry.thick, {.pipeBankXor = descriptor.pipeBankXor});
+                detiler.Dispatch(commands, descriptor.tileMode, elementBytes, import->buffer, importOffset + geometry.GuestOffset(layer, mip), linear->Handle(), geometry.LinearLayerOffset(layer) + mip.linearOffset, mip, false, layer, geometry.thick, {.pipeBankXor = descriptor.pipeBankXor, .singleBlocks = singleOnGpu, .singleBlockOffset = geometry.GuestOffset(layer, mip)});
             }
         }
         const auto linearRead = WholeBufferBarrier(linear->Handle(), VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
