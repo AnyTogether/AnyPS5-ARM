@@ -628,6 +628,38 @@ void CheckReadTrap() {
     ::alarm(0);
 }
 
+void CheckReadTrapGeneration() {
+    ::alarm(20);
+    Region region(6);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    static_cast<void>(region.Collect());
+    Require(GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveTrap), "cannot set the read trap resolver");
+    const auto page = region.page;
+    const auto start = GuestWriteWatchReadTrapGeneration_nid_postfix();
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() == start, "the read trap generation changed without a trap change");
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(1), page), "cannot set a read trap");
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(1), page), "cannot set a held read trap again");
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() == start, "setting a read trap changed the generation");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(1), page);
+    const auto released = GuestWriteWatchReadTrapGeneration_nid_postfix();
+    Require(released != start, "releasing a read trap left the generation");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(1), page);
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() == released, "releasing a read trap no longer held changed the generation");
+
+    Traps().fill = 0x5a;
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(2), page), "cannot set a read trap");
+    Require(ReadOnThread(region.base + 2 * page) == 0x5a, "a trapped read does not see the resolver's bytes");
+    static_cast<void>(TakeTrapCalls());
+    const auto resolved = GuestWriteWatchReadTrapGeneration_nid_postfix();
+    Require(resolved != released, "a read that resolved a trap left the generation");
+
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(4), page), "cannot set a read trap");
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() == resolved, "setting a read trap changed the generation");
+    Require(GuestWriteWatchUnregister_nid_postfix(region.base, region.bytes), "cannot unregister the test region");
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() != resolved, "unregistering a trapped range left the generation");
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+}
+
 void CheckReadTrapFaults() {
     const auto bytes = static_cast<std::size_t>(::getpagesize());
     for (const bool resolved : {false, true}) {
@@ -1046,6 +1078,7 @@ int main(int argc, char** argv) {
         else if (mode == "fault-ahead") CheckFaultAhead(true);
         else if (mode == "fault-ahead-off") CheckFaultAhead(false);
         else if (mode == "read-trap") CheckReadTrap();
+        else if (mode == "read-trap-generation") CheckReadTrapGeneration();
         else if (mode == "read-trap-threads") CheckReadTrapThreads();
         else if (mode == "read-trap-holder") CheckReadTrapHolder();
         else if (mode == "read-trap-untrapped") CheckReadTrapUntrapped();
