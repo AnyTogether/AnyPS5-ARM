@@ -662,11 +662,12 @@ void DrawPipeline::run() {
     ReserveCommitterCore();
     StartCommitterSampler();
     static const bool timed = std::getenv("APS5_PROFILE_DRAW") != nullptr || std::getenv("APS5_PIPELINE_STATS") != nullptr;
+    Commit* commit = nullptr;
+    bool isDraw = false;
+    bool taken = false;
     for (;;) {
-        Commit* commit = nullptr;
-        bool isDraw = false;
-        SpinUntil(HandoffSpinWindow(), [&] { return outstanding.load(std::memory_order_acquire) != 0; });
-        {
+        if (!taken) {
+            SpinUntil(HandoffSpinWindow(), [&] { return outstanding.load(std::memory_order_acquire) != 0; });
             std::unique_lock lock(mutex);
             committerWaiting = true;
             wake.wait(lock, [&] { return !items.empty() || closing; });
@@ -675,6 +676,7 @@ void DrawPipeline::run() {
             commit = stopped ? nullptr : &items.front().commit;
             isDraw = items.front().draw;
         }
+        taken = false;
         const auto start = commitClock(timed);
         std::exception_ptr fatal;
         bool failed = false;
@@ -715,6 +717,11 @@ void DrawPipeline::run() {
                 producersWaiting = 0;
                 drainersWaiting = 0;
                 idle.notify_all();
+            }
+            if (!items.empty()) {
+                commit = stopped ? nullptr : &items.front().commit;
+                isDraw = items.front().draw;
+                taken = true;
             }
         }
         if (emptied && this == &Queue0()) Driver::Get().WakeDormantQueue0();
@@ -843,8 +850,29 @@ DrawPipeline::QueuedWrite DrawPipeline::StoredBytes(std::uint64_t address, std::
     return answer;
 }
 
+namespace {
+
+bool QueuedWriteBlocksEnabled() {
+    static const bool enabled = std::getenv("APS5_NO_QUEUED_WRITE_BLOCKS") == nullptr;
+    return enabled;
+}
+
+}
+
 void DrawPipeline::countWrites(const std::vector<Range>& writes, bool added) {
     for (const auto& range : writes) {
+        if (range.second > range.first) {
+            if (pendingWriteWide(range)) {
+                if (added) queuedWideWrites.fetch_add(1);
+                else queuedWideWrites.fetch_sub(1);
+            } else {
+                for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) {
+                    auto& count = queuedWriteBlocks[block % QueuedWriteSlots];
+                    if (added) count.fetch_add(1);
+                    else count.fetch_sub(1);
+                }
+            }
+        }
         const auto found = std::find_if(queuedWrites.begin(), queuedWrites.end(), [&](const auto& entry) { return entry.first == range; });
         if (added) {
             if (found != queuedWrites.end()) ++found->second;
@@ -934,8 +962,23 @@ bool DrawPipeline::Busy() const {
     return outstanding.load(std::memory_order_acquire) != 0 || (DrawThreadFlag(FinisherProducerBit) && DrawFinisher::Busy() && DrawFinisher::Overlap());
 }
 
+bool DrawPipeline::queuedBlocksClear(std::span<const Range> ranges) const {
+    if (!QueuedWriteBlocksEnabled()) return false;
+    if (outstanding.load() == 0) return true;
+    if (queuedWideWrites.load() != 0) return false;
+    for (const auto& range : ranges) {
+        if (range.second <= range.first) continue;
+        if (pendingWriteWide(range)) return false;
+        for (auto block = range.first >> PendingWriteBlockShift; block <= (range.second - 1u) >> PendingWriteBlockShift; ++block) {
+            if (queuedWriteBlocks[block % QueuedWriteSlots].load() != 0u) return false;
+        }
+    }
+    return true;
+}
+
 bool DrawPipeline::OverlapsAny(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
     if (DrawFinisher::Overlap() && DrawFinisher::Get().PendingOverlapsAny(ranges)) return true;
+    if (queuedBlocksClear(ranges)) return false;
     std::lock_guard lock(mutex);
     for (const auto& [range, count] : queuedWrites) {
         for (const auto& [address, end] : ranges) {
@@ -948,6 +991,8 @@ bool DrawPipeline::OverlapsAny(std::span<const std::pair<std::uint64_t, std::uin
 bool DrawPipeline::Overlaps(std::uint64_t address, std::size_t bytes) {
     const auto end = address + bytes;
     if (DrawFinisher::Overlap() && DrawFinisher::Get().PendingOverlaps(address, end)) return true;
+    const Range queried{address, end};
+    if (queuedBlocksClear(std::span(&queried, 1))) return false;
     std::lock_guard lock(mutex);
     for (const auto& [range, count] : queuedWrites) {
         if (address < range.second && range.first < end) return true;
