@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1052,11 +1053,81 @@ void CheckFaultAhead(bool enabled) {
     }
 }
 
+void CheckChunks() {
+    constexpr std::size_t Chunk = 64;
+    constexpr std::size_t Pages = 4 * Chunk + 10;
+    Region region(Pages);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == All(Pages), "a new range is not reported in full");
+    Require(region.Collect().empty(), "an untouched range reports writes");
+    const std::size_t far = 2 * Chunk + 40;
+    region.base[far * region.page + 3] = 1;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 0, 2 * Chunk).empty(), "a write in a later chunk is reported by a collection before it");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2 * Chunk, 20).empty(), "a write in the same chunk outside the collected pages is reported");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2 * Chunk + 20, 10).empty(), "a write in the same chunk outside the collected pages is reported");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2 * Chunk + 30, 20) == std::set<std::size_t>({far}), "a write left behind by partial collections of its chunk is lost");
+    Require(region.Collect().empty(), "a collected write is reported again");
+    region.base[(Chunk - 1) * region.page] = 2;
+    region.base[Chunk * region.page] = 2;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk - 1, 1) == std::set<std::size_t>({Chunk - 1}), "the last page of a chunk is not reported alone");
+    Require(region.Collect() == std::set<std::size_t>({Chunk}), "the first page of the next chunk is lost or the collected page is reported again");
+    for (auto index = 3 * Chunk - 3; index < 3 * Chunk + 5; ++index) region.base[index * region.page + 1] = 3;
+    Require(region.Collect() == Span(3 * Chunk - 3, 3 * Chunk + 4), "sequential writes across a chunk boundary are not reported exactly");
+    region.base[(Pages - 1) * region.page] = 4;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 4 * Chunk, 9).empty(), "the partial last chunk reports a page outside the collection");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 4 * Chunk, 10) == std::set<std::size_t>({Pages - 1}), "a write in the partial last chunk is lost");
+    const std::size_t hot = Chunk + 7;
+    for (int round = 1; round <= 6; ++round) {
+        region.base[hot * region.page] = static_cast<std::uint8_t>(round);
+        Require(region.Collect() == std::set<std::size_t>({hot}), "a page written every collection is not reported");
+    }
+    for (int round = 0; round < 3; ++round) Require(region.Collect().empty(), "an unchanged hot page is reported");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a collection beside an unchanged hot page reports writes");
+    region.base[hot * region.page + 9] = 0x77;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a write to a hot page is reported by a collection that does not cover it");
+    Require(region.Collect() == std::set<std::size_t>({hot}), "a write to a hot page in a chunk collected beside it is lost");
+    Require(region.Collect().empty(), "a hot page is reported twice for one write");
+    const std::size_t changed = 3 * Chunk + 30;
+    GuestWriteWatchProtectionChanged_nid_postfix(region.base + changed * region.page, region.page, PROT_READ | PROT_WRITE);
+    Require(region.Collect() == std::set<std::size_t>({changed}), "a protection change in a clean chunk is not reported");
+    GuestWriteWatchRegister_nid_postfix(region.base + 2 * region.page, 3 * region.page);
+    Require(region.Collect() == Span(2, 4), "a page registered again in a clean chunk is not reported");
+    Require(region.Collect().empty(), "an untouched range reports writes");
+    Require(region.base[far * region.page + 3] == 1 && region.base[(Pages - 1) * region.page] == 4, "watched writes were lost");
+}
+
+void CheckChunksRandom() {
+    constexpr std::size_t Pages = 5 * 64 + 17;
+    Region region(Pages);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == All(Pages), "a new range is not reported in full");
+    std::mt19937 random(12345);
+    std::set<std::size_t> written;
+    for (int step = 0; step < 20000; ++step) {
+        if (random() % 4 != 0) {
+            const auto index = static_cast<std::size_t>(random() % Pages);
+            auto& byte = region.base[index * region.page + random() % region.page];
+            byte = static_cast<std::uint8_t>(byte + 1 + random() % 200);
+            written.insert(index);
+            continue;
+        }
+        const auto first = static_cast<std::size_t>(random() % Pages);
+        const auto count = 1 + static_cast<std::size_t>(random() % (Pages - first));
+        std::set<std::size_t> expected;
+        for (auto it = written.lower_bound(first); it != written.end() && *it < first + count;) {
+            expected.insert(*it);
+            it = written.erase(it);
+        }
+        Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, first, count) == expected, "a collection does not report exactly the pages written since they were last collected");
+    }
+    Require(region.Collect() == written, "the final collection does not report exactly the uncollected writes");
+}
+
 }
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late or read-trap-fault-bound");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1085,6 +1156,8 @@ int main(int argc, char** argv) {
         else if (mode == "read-trap-fault") CheckReadTrapFaults();
         else if (mode == "read-trap-late") CheckReadTrapLateFaults();
         else if (mode == "read-trap-fault-bound") CheckReadTrapFaultBound();
+        else if (mode == "chunks") CheckChunks();
+        else if (mode == "chunks-random") CheckChunksRandom();
         else throw std::runtime_error("unknown write watch test");
         std::printf("write watch %s passed\n", argv[1]);
         return 0;

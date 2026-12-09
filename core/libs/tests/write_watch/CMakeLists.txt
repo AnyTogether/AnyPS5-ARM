@@ -44,6 +44,13 @@ endif()
 add_test(NAME write_watch_fault-ahead-off COMMAND write_watch_tests fault-ahead-off)
 set_tests_properties(write_watch_fault-ahead-off PROPERTIES TIMEOUT 30 ENVIRONMENT APS5_WRITE_WATCH_FAULT_AHEAD=0)
 
+foreach(mode chunks chunks-random)
+    add_test(NAME write_watch_${mode} COMMAND write_watch_tests ${mode})
+    set_tests_properties(write_watch_${mode} PROPERTIES TIMEOUT 60 ENVIRONMENT APS5_WRITE_WATCH_FAULT_AHEAD=0)
+    add_test(NAME write_watch_${mode}-every-chunk COMMAND write_watch_tests ${mode})
+    set_tests_properties(write_watch_${mode}-every-chunk PROPERTIES TIMEOUT 60 ENVIRONMENT "APS5_WRITE_WATCH_FAULT_AHEAD=0;APS5_NO_WATCH_CHUNK_SKIP=1")
+endforeach()
+
 foreach(mode execute-fault read-fault)
     add_test(NAME write_watch_${mode} COMMAND write_watch_tests ${mode})
     set_tests_properties(write_watch_${mode} PROPERTIES TIMEOUT 30)

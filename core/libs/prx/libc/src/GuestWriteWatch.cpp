@@ -1214,6 +1214,7 @@ public:
                 if ((state & Hot) != 0) _snapshots.erase(page);
                 state = pages[(page - begin) / _page];
                 range.heat[index] = 0;
+                range.chunks[index / ChunkPages] = 1;
             }
             if (_lock.profiled) phases[2] = phaseUs(phaseAt);
             return;
@@ -1297,7 +1298,7 @@ public:
         {
             const Lock lock(_lock, SiteCollect);
             if (take != Take::Fresh && !covers(begin, end)) return false;
-            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
+            forEachMarkedPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
                 const bool fresh = (state & Fresh) != 0;
                 if ((take == Take::Armed && fresh) || (take == Take::Fresh && !fresh)) return;
                 // A page that faulted HotFaults times after being re-armed (a ring the guest refills every
@@ -1635,10 +1636,13 @@ private:
     static constexpr std::uint8_t HotFaults = 4;
     static inline thread_local sigjmp_buf* t_reading = nullptr;
 
+    static constexpr std::size_t ChunkPages = 64;
+
     struct Range {
         std::uintptr_t end;
         std::vector<std::uint8_t> pages;
         std::vector<std::uint8_t> heat;
+        std::vector<std::uint8_t> chunks = std::vector<std::uint8_t>((pages.size() + ChunkPages - 1) / ChunkPages, 1);
     };
 
     // Who holds the lock when another thread has to wait (APS5_PROFILE_DRAW, the [watch] line).
@@ -1783,7 +1787,10 @@ private:
             if (::mprotect(reinterpret_cast<void*>(page), count * _page, protection) != 0) return false;
             auto& heat = it->second.heat[index];
             if (heat < HotFaults) ++heat;
-            for (std::size_t at = index; at < index + count; ++at) pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+            for (std::size_t at = index; at < index + count; ++at) {
+                pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
+                it->second.chunks[at / ChunkPages] = 1;
+            }
             return true;
         }
         if ((state & PROT_WRITE) == 0) return false;
@@ -2184,10 +2191,44 @@ private:
         for (; it != _ranges.end() && it->first < end; ++it) {
             const auto first = std::max(begin, it->first);
             const auto last = std::min(end, it->second.end);
-            for (auto page = first; page < last; page += _page) {
-                const auto index = (page - it->first) / _page;
-                if constexpr (std::is_invocable_v<TFunction, std::uintptr_t, std::uint8_t&, std::uint8_t&>) function(page, it->second.pages[index], it->second.heat[index]);
-                else function(page, it->second.pages[index]);
+            for (auto page = first; page < last; page += _page) visitPage(it->second, page, (page - it->first) / _page, function);
+        }
+    }
+
+    template <typename TFunction>
+    void visitPage(Range& range, std::uintptr_t page, std::size_t index, TFunction& function) {
+        auto& state = range.pages[index];
+        if constexpr (std::is_invocable_v<TFunction, std::uintptr_t, std::uint8_t&, std::uint8_t&>) function(page, state, range.heat[index]);
+        else function(page, state);
+        if ((state & (Written | Hot)) != 0) range.chunks[index / ChunkPages] = 1;
+    }
+
+    template <typename TFunction>
+    void forEachMarkedPage(std::uintptr_t begin, std::uintptr_t end, TFunction function) {
+        static const bool every = std::getenv("APS5_NO_WATCH_CHUNK_SKIP") != nullptr;
+        if (every) return forEachPage(begin, end, function);
+        auto it = _ranges.upper_bound(begin);
+        if (it != _ranges.begin()) --it;
+        for (; it != _ranges.end() && it->first < end; ++it) {
+            auto& range = it->second;
+            const auto first = std::max(begin, it->first);
+            const auto last = std::min(end, range.end);
+            if (first >= last) continue;
+            const auto from = static_cast<std::size_t>((first - it->first) / _page);
+            const auto to = static_cast<std::size_t>((last - it->first) / _page);
+            for (auto chunk = from / ChunkPages; chunk * ChunkPages < to; ++chunk) {
+                if (range.chunks[chunk] == 0) continue;
+                range.chunks[chunk] = 0;
+                const auto chunkBegin = chunk * ChunkPages;
+                const auto chunkEnd = std::min(chunkBegin + ChunkPages, range.pages.size());
+                const auto visitBegin = std::max(from, chunkBegin);
+                const auto visitEnd = std::min(to, chunkEnd);
+                for (auto index = visitBegin; index < visitEnd; ++index) visitPage(range, it->first + index * _page, index, function);
+                const auto outside = [&](std::size_t index) { return (range.pages[index] & (Written | Hot)) != 0; };
+                for (auto index = chunkBegin; index < visitBegin && range.chunks[chunk] == 0; ++index)
+                    if (outside(index)) range.chunks[chunk] = 1;
+                for (auto index = visitEnd; index < chunkEnd && range.chunks[chunk] == 0; ++index)
+                    if (outside(index)) range.chunks[chunk] = 1;
             }
         }
     }
