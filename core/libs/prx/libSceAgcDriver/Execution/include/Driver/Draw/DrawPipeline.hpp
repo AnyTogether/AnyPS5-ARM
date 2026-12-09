@@ -111,6 +111,7 @@ private:
     void reportIfDue(std::chrono::steady_clock::time_point now);
     void report(std::chrono::steady_clock::time_point now);
     void countWrites(const std::vector<Range>& writes, bool added);
+    bool queuedBlocksClear(std::span<const Range> ranges) const;
     void releaseWatch(Watch& watch);
     void unpinWatch(Watch& watch);
 
@@ -119,6 +120,9 @@ private:
     std::condition_variable idle;
     std::deque<Item> items;
     std::vector<std::pair<Range, std::uint32_t>> queuedWrites;
+    static constexpr std::size_t QueuedWriteSlots = 4096;
+    std::array<std::atomic<std::uint32_t>, QueuedWriteSlots> queuedWriteBlocks{};
+    std::atomic<std::uint32_t> queuedWideWrites{0};
     std::vector<Item> retired;
     std::uint64_t reclaimedItems = 0;
     std::size_t watchers = 0;
