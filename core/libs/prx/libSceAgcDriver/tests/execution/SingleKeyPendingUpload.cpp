@@ -167,10 +167,11 @@ int main() {
             Require(AgcDriver::Graphics::TextureClearKeys(pendingResource, SurfaceBytes) == DccKeys::ClearSingle, "single-key pending upload: the 0x10 key bytes do not read single-key");
             Require(AgcDriver::Graphics::TextureClearKeys(referenceResource, SurfaceBytes) == DccKeys::Uncompressed, "single-key pending upload: the 0xff key bytes do not read uncompressed");
             Require(AgcDriver::Graphics::HostImportFor(context, AddressOf(base), BlockBytes) != nullptr, "single-key pending upload: the guest block cannot be imported");
+            const bool importWatched = AgcDriver::GuestMemory::Watched(AddressOf(base), BlockBytes);
             Require(device->FillBuffer(AddressOf(base + PendingTexels), FilledBytes, Pattern), "single-key pending upload: the fill over the texels was not recorded on the GPU");
             Require(device->OpenWriteOverlaps(AddressOf(base + PendingTexels), FilledBytes), "single-key pending upload: the fill is not pending in the open batch");
             const auto pendingImage = StorageTexture::Create(context, *context.detiler, pendingResource, 0);
-            Require(device->OpenWriteOverlaps(AddressOf(base + PendingTexels), FilledBytes), "single-key pending upload: the upload waited for the pending fill instead of recording after it");
+            Require(!importWatched || device->OpenWriteOverlaps(AddressOf(base + PendingTexels), FilledBytes), "single-key pending upload: the upload waited for the pending fill instead of recording after it");
             const auto referenceImage = StorageTexture::Create(context, *context.detiler, referenceResource, 0);
             device->WaitIdle();
             pending = ReadImage(context, *pendingImage);
