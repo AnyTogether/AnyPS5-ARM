@@ -23,6 +23,7 @@ void Expect(bool condition, const std::string& what) {
 
 std::vector<std::string> events;
 VkResult idleResult = VK_SUCCESS;
+VkResult fenceResult = VK_NOT_READY;
 bool inspectFree = false;
 const VkAllocationCallbacks* lastAllocator = nullptr;
 
@@ -53,7 +54,22 @@ VKAPI_ATTR VkResult VKAPI_CALL mockQueueWaitIdle(VkQueue queue) {
     return idleResult;
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL mockQueueSubmit(VkQueue, std::uint32_t, const VkSubmitInfo*, VkFence) {
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL mockGetFenceStatus(VkDevice, VkFence) {
+    return fenceResult;
+}
+
+VKAPI_ATTR void VKAPI_CALL mockDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks*) {
+    events.push_back(Name("fence ", reinterpret_cast<const void*>(fence)) + Name(" on ", device));
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL mockProc(VkDevice, const char* name) {
+    if (std::strcmp(name, "vkQueueSubmit") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockQueueSubmit);
+    if (std::strcmp(name, "vkGetFenceStatus") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockGetFenceStatus);
+    if (std::strcmp(name, "vkDestroyFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyFence);
     if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockDestroyBuffer);
     if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockFreeMemory);
     if (std::strcmp(name, "vkQueueWaitIdle") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&mockQueueWaitIdle);
@@ -84,11 +100,17 @@ Context ContextFor(VkDevice device, PFN_vkGetDeviceProcAddr proc) {
     return context;
 }
 
+void SubmitBusy(const Context& context) {
+    fenceResult = VK_NOT_READY;
+    Expect(context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 0, nullptr, Handle<VkFence>(0x700)) == VK_SUCCESS, "a tracked submission failed");
+}
+
 void DeferredUntilTheQueueIsIdle() {
     events.clear();
     const auto device = Handle<VkDevice>(0x100);
     const auto proc = DeferDestructionToIdle(device, mockProc);
     const auto context = ContextFor(device, proc);
+    SubmitBusy(context);
     Expect(context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle") == &mockQueueWaitIdle, "a function other than vkDestroyBuffer and vkFreeMemory was not passed through");
     context.Function<PFN_vkFreeMemory>("vkFreeMemory")(device, Handle<VkDeviceMemory>(0x21), nullptr);
     context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, Handle<VkBuffer>(0x11), nullptr);
@@ -101,9 +123,9 @@ void DeferredUntilTheQueueIsIdle() {
     const std::vector<std::string> drained{"idle 2304", "buffer 17 on 256", "memory 33 on 256"};
     Expect(events == drained && DeferredObjects(device) == 0, "old deferred objects were not destroyed after a queue wait, buffers before memory");
     events.clear();
-    for (std::uintptr_t index = 0; index < 512; ++index) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, Handle<VkBuffer>(0x1000 + index), nullptr);
+    for (std::uintptr_t index = 0; index < 4096; ++index) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, Handle<VkBuffer>(0x1000 + index), nullptr);
     DestroyDeferredAtIdle(context, std::chrono::steady_clock::now());
-    Expect(events.size() == 513 && events.front() == "idle 2304" && DeferredObjects(device) == 0, "512 young deferred objects were not destroyed after a queue wait");
+    Expect(events.size() == 4097 && events.front() == "idle 2304" && DeferredObjects(device) == 0, "4096 young deferred objects were not destroyed after a queue wait");
     events.clear();
     idleResult = VK_ERROR_OUT_OF_HOST_MEMORY;
     context.Function<PFN_vkFreeMemory>("vkFreeMemory")(device, Handle<VkDeviceMemory>(0x22), nullptr);
@@ -140,6 +162,36 @@ void OtherDevicesDestroyAtOnce() {
     DestroyDeferredObjects(device);
 }
 
+void DestroyedOnceTheSubmissionsFinished() {
+    events.clear();
+    const auto device = Handle<VkDevice>(0x120);
+    const auto proc = DeferDestructionToIdle(device, mockProc);
+    const auto context = ContextFor(device, proc);
+    SubmitBusy(context);
+    context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, Handle<VkBuffer>(0x41), nullptr);
+    context.Function<PFN_vkFreeMemory>("vkFreeMemory")(device, Handle<VkDeviceMemory>(0x51), nullptr);
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now());
+    Expect(events.empty() && DeferredObjects(device) == 2, "deferred objects were destroyed while a submission was running");
+    fenceResult = VK_SUCCESS;
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now());
+    Expect(events == std::vector<std::string>{"buffer 65 on 288", "memory 81 on 288"} && DeferredObjects(device) == 0, "deferred objects were not destroyed without a queue wait once the last submission finished");
+    events.clear();
+    context.Function<PFN_vkDestroyFence>("vkDestroyFence")(device, Handle<VkFence>(0x700), nullptr);
+    context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, Handle<VkBuffer>(0x42), nullptr);
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now());
+    Expect(events == std::vector<std::string>{"fence 1792 on 288"} && DeferredObjects(device) == 1, "a destroyed fence was still trusted to show the queue idle");
+    events.clear();
+    const auto tracked = reinterpret_cast<PFN_vkGetDeviceProcAddr>(TrackSubmissionsForDeferredDestruction());
+    reinterpret_cast<PFN_vkQueueSubmit>(tracked(device, "vkQueueSubmit"))(context.queue, 0, nullptr, Handle<VkFence>(0x701));
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now());
+    Expect(events == std::vector<std::string>{"buffer 66 on 288"} && DeferredObjects(device) == 0, "a submission through the untracked-destroy resolver did not count");
+    Expect(reinterpret_cast<PFN_vkDestroyBuffer>(tracked(device, "vkDestroyBuffer")) == &mockDestroyBuffer, "the submission-tracking resolver deferred a destroy");
+    events.clear();
+    SubmitBusy(context);
+    DestroyDeferredObjects(device);
+    fenceResult = VK_NOT_READY;
+}
+
 PFN_vkGetDeviceProcAddr TrySetUp(VkDevice device, PFN_vkGetDeviceProcAddr resolver) {
     try {
         return DeferDestructionToIdle(device, resolver);
@@ -170,6 +222,7 @@ void AccountingUntilFree() {
     const auto device = Handle<VkDevice>(0x110);
     const auto proc = DeferDestructionToIdle(device, mockProc);
     const auto context = ContextFor(device, proc);
+    SubmitBusy(context);
     VkPhysicalDeviceMemoryProperties properties{};
     properties.memoryHeapCount = 2;
     properties.memoryTypeCount = 2;
@@ -251,6 +304,7 @@ int main(int argc, char** argv) {
             return failures == 0 ? 0 : 1;
         }
         DeferredUntilTheQueueIsIdle();
+        DestroyedOnceTheSubmissionsFinished();
         OtherDevicesDestroyAtOnce();
         ALaterDeviceUsesItsOwnResolver();
     } catch (const std::exception& error) {
