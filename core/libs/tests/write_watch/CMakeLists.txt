@@ -36,6 +36,11 @@ foreach(mode collect fresh armed register mapped host empty protection overlaps 
     set_tests_properties(write_watch_${mode} PROPERTIES TIMEOUT 30)
 endforeach()
 
+if(APPLE)
+    add_test(NAME write_watch_read-trap-generation COMMAND write_watch_tests read-trap-generation)
+    set_tests_properties(write_watch_read-trap-generation PROPERTIES TIMEOUT 30)
+endif()
+
 add_test(NAME write_watch_fault-ahead-off COMMAND write_watch_tests fault-ahead-off)
 set_tests_properties(write_watch_fault-ahead-off PROPERTIES TIMEOUT 30 ENVIRONMENT APS5_WRITE_WATCH_FAULT_AHEAD=0)
 

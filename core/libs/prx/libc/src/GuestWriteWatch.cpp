@@ -1577,6 +1577,10 @@ public:
         for (const auto& [runBegin, runEnd] : runs) trapped(context, runBegin, runEnd);
     }
 
+    std::uint64_t TrapDrops() const {
+        return _trapDrops.load(std::memory_order_acquire);
+    }
+
     void ReleaseReads(std::uintptr_t begin, std::uintptr_t end) {
         if (!_available || end <= begin) return;
         const Lock lock(_lock, SiteTraps);
@@ -1584,6 +1588,7 @@ public:
         const auto found = std::find_if(first, last, [&](const auto& trap) { return trap.second == end; });
         if (found == last) return;
         _traps.erase(found);
+        _trapDrops.fetch_add(1, std::memory_order_release);
         untrap(begin, end);
     }
 
@@ -1908,6 +1913,7 @@ private:
                     continue;
                 }
                 _traps.erase(first);
+                _trapDrops.fetch_add(1, std::memory_order_release);
             }
             taken.push_back(deferred);
             resolver(deferred.first, deferred.second);
@@ -1989,6 +1995,7 @@ private:
             }
             taken.emplace_back(*it);
             it = _traps.erase(it);
+            _trapDrops.fetch_add(1, std::memory_order_release);
         }
         return taken;
     }
@@ -2284,6 +2291,7 @@ private:
     std::uint64_t _retryGeneration = 0;
     unsigned _generationRetries = 0;
     std::uint64_t _untrapGeneration = 0;
+    std::atomic<std::uint64_t> _trapDrops{0};
     std::atomic<bool> _trapping{false};
     std::atomic<void (*)(std::uintptr_t, std::uintptr_t)> _resolver{nullptr};
     std::atomic<bool (*)()> _bypass{nullptr};
@@ -3063,7 +3071,9 @@ void GuestWriteWatchReleaseReads_nid_postfix(std::uintptr_t address, std::size_t
 }
 
 std::uint64_t GuestWriteWatchReadTrapGeneration_nid_postfix() {
-#if defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
+#if defined(__APPLE__)
+    return Watch::Get().TrapDrops();
+#elif defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
     return ReadTraps::Get().Generation();
 #else
     static std::atomic<std::uint64_t> asked{1};

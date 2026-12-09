@@ -2350,6 +2350,9 @@ struct PendingWrites {
     std::uint64_t labelVersion = ~std::uint64_t{0};
     std::uint64_t labelFlushing = ~std::uint64_t{0};
     bool labelSettled = false;
+    std::uint64_t quietVersion = ~std::uint64_t{0};
+    std::uint64_t quietFlushing = ~std::uint64_t{0};
+    std::uint64_t quietGeneration = ~std::uint64_t{0};
     struct Drawn {
         StorageTexture* texture;
         std::uint64_t bytes;
@@ -5429,6 +5432,12 @@ void StorageTexture::keepGuestNewer(const std::vector<bool>& layers, std::vector
     }
 }
 
+namespace {
+
+std::atomic<bool> occasionalWrites{false};
+
+}
+
 void StorageTexture::markLayersPending(std::uint32_t first, std::uint32_t count) {
     if (anyUnmapped.load(std::memory_order_acquire)) {
         auto& pending = Pending();
@@ -5468,6 +5477,7 @@ void StorageTexture::markLayersPending(std::uint32_t first, std::uint32_t count)
     static const bool eager = std::getenv("APS5_EAGER_WRITEBACK") != nullptr || std::getenv("APS5_NO_TEXTURE_CACHE") != nullptr;
     if (const auto flip = flipSerial.load(std::memory_order_relaxed); writes == 1u || flip != writtenFlip) {
         writtenOccasionally = writes == 1u || flip - writtenFlip > OccasionalWriteFlips;
+        if (writtenOccasionally.load(std::memory_order_relaxed)) occasionalWrites.store(true);
         writtenFlip = flip;
     }
     std::optional<MapImportGate::PublishHold> publication;
@@ -6760,7 +6770,13 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
             return inside != spans.begin() && reach[static_cast<std::size_t>(inside - spans.begin()) - 1] > first;
         };
 #endif
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+        const bool quiet = trap && pending.quietVersion == pending.textures.Version() && pending.quietFlushing == pending.flushingChanges && pending.quietGeneration == generation;
+#else
+        const bool quiet = false;
+#endif
         for (const auto* texture : pending.textures) {
+            if (quiet) break;
             if (texture->descriptor.tileMode != TextureTileMode::kLinear && texture->guestBytes > SmallStoreBytes) continue;
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
             if (trap) {
@@ -6777,14 +6793,29 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
             ranges.emplace_back(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes));
         }
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-        if (trap) pending.labelSettled = settled;
+        if (trap && !quiet) {
+            pending.labelSettled = settled;
+            const bool clean = settled && ranges.empty();
+            pending.quietVersion = clean ? pending.textures.Version() : ~std::uint64_t{0};
+            pending.quietFlushing = clean ? pending.flushingChanges : ~std::uint64_t{0};
+            pending.quietGeneration = clean ? generation : ~std::uint64_t{0};
+        }
 #endif
+        const bool occasionalDue = occasionalWrites.exchange(false);
         for (auto* texture : pending.textures) {
+            if (!occasionalDue) break;
             if (texture->descriptor.tileMode == TextureTileMode::kLinear || texture->guestBytes <= SmallStoreBytes || texture->guestBytes > OccasionalStoreBytes) continue;
-            if (device != VK_NULL_HANDLE && texture->context.device != device) continue;
+            if (!texture->writtenOccasionally.load(std::memory_order_relaxed)) continue;
+            if (device != VK_NULL_HANDLE && texture->context.device != device) {
+                occasionalWrites.store(true);
+                continue;
+            }
 #if defined(__APPLE__) || defined(_WIN32)
             const auto coversTrapped = [&](const StorageTexture* other) { return other != texture && other->readTrapped.load(std::memory_order_acquire) && other->overlaps(texture->descriptor.baseAddress, static_cast<std::size_t>(texture->guestBytes)); };
-            if (trap && std::any_of(pending.textures.begin(), pending.textures.end(), coversTrapped)) continue;
+            if (trap && std::any_of(pending.textures.begin(), pending.textures.end(), coversTrapped)) {
+                occasionalWrites.store(true);
+                continue;
+            }
 #endif
             if (!texture->writtenOccasionally.exchange(false, std::memory_order_relaxed)) continue;
             occasionalLabelStores.fetch_add(1, std::memory_order_relaxed);
