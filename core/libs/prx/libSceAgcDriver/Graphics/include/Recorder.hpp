@@ -1039,6 +1039,11 @@ private:
     std::vector<SampleSegment> pendingSamples;
     std::uint64_t sampleBatches = 0;
     bool countingSamples = false;
+    std::uint32_t samplePairedStreak = 0;
+    std::unordered_set<std::uint64_t> openSampleQueries;
+    std::uint64_t lastClosedSampleAddress = 0;
+    bool lastClosedSampleInPass = false;
+    bool sampleDrawSinceDump = false;
     int meshArgumentState = 0;
     VkPipelineLayout meshArgumentLayout = VK_NULL_HANDLE;
     VkPipeline meshArgumentPipeline = VK_NULL_HANDLE;
