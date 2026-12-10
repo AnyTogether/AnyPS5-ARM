@@ -52,6 +52,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -184,6 +189,19 @@ bool committedWritable(std::uint64_t address, std::uint64_t bytes) {
         cursor = std::max(cursor, mapping.end);
     });
     return cursor >= address + bytes;
+#elif defined(__APPLE__)
+    for (mach_vm_address_t at = address; at < address + bytes;) {
+        mach_vm_address_t region = at;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info{};
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS) return false;
+        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+        if (region > at || (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) return false;
+        at = region + size;
+    }
+    return true;
 #else
     static_cast<void>(address);
     static_cast<void>(bytes);
@@ -203,7 +221,7 @@ void commit(const FrameMemoryChunk& chunk) {
 #endif
     auto* const pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(first));
     const auto bytes = static_cast<std::size_t>(last - first);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     const auto begin = chunk.address & ~(page - 1);
     const auto end = (chunk.address + chunk.bytes + page - 1) & ~(page - 1);
@@ -281,6 +299,27 @@ void mapHostRanges(const FrameCaptureReader& reader, Skipped& skipped) {
         if ((chunk->access & FrameRangeAccess::Gpu) != 0) throw std::runtime_error("frame replay: cannot map the GPU-visible host range at " + std::to_string(chunk->address));
         skipped.Add(*chunk);
     }
+#elif defined(__APPLE__)
+    const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
+    std::sort(host.begin(), host.end(), [](const auto* left, const auto* right) { return left->address < right->address; });
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> envelopes;
+    for (const auto* chunk : host) {
+        const auto begin = chunk->address & ~(page - 1);
+        const auto end = (chunk->address + chunk->bytes + page - 1) & ~(page - 1);
+        if (!envelopes.empty() && begin < envelopes.back().second) envelopes.back().second = std::max(envelopes.back().second, end);
+        else envelopes.emplace_back(begin, end);
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> refused;
+    for (const auto& [begin, end] : envelopes) {
+        mach_vm_address_t placed = begin;
+        if (mach_vm_allocate(mach_task_self(), &placed, end - begin, VM_FLAGS_FIXED) != KERN_SUCCESS) refused.emplace_back(begin, end);
+    }
+    for (const auto* chunk : host) {
+        const bool blocked = std::any_of(refused.begin(), refused.end(), [&](const auto& range) { return chunk->address < range.second && range.first < chunk->address + chunk->bytes; });
+        if (!blocked) continue;
+        if ((chunk->access & FrameRangeAccess::Gpu) != 0) throw std::runtime_error("frame replay: cannot map the GPU-visible host range at " + std::to_string(chunk->address));
+        skipped.Add(*chunk);
+    }
 #else
     for (const auto* chunk : host) skipped.Add(*chunk);
 #endif
@@ -301,7 +340,7 @@ void restoreSnapshot(const FrameCaptureReader& reader, const Skipped& skipped) {
     }
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 void requireWatch(const FrameMemoryChunk& chunk) {
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     const auto first = chunk.address & ~(page - 1);
@@ -335,7 +374,7 @@ Skipped restoreMemory(const FrameCaptureReader& reader) {
                     skipped.Add(chunk);
                 } else {
                     std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk.address)), 0, static_cast<std::size_t>(chunk.bytes));
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
                     if (chunk.rangeKind == FrameRangeKind::Watched) requireWatch(chunk);
 #endif
                 }
@@ -351,7 +390,7 @@ Skipped restoreMemory(const FrameCaptureReader& reader) {
                 continue;
             }
             commit(chunk);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
             if (chunk.rangeKind == FrameRangeKind::Watched) requireWatch(chunk);
 #endif
             mutation.Add(pointer, bytes, (chunk.access & FrameRangeAccess::Readable) != 0, (chunk.access & FrameRangeAccess::Writable) != 0, gpu);

@@ -65,6 +65,15 @@ using AgcDriver::FrameCallKind;
 using AgcDriver::FrameCaptureReader;
 using AgcDriver::FrameMemoryKind;
 
+int runShell(const std::string& command) {
+#ifdef __APPLE__
+    if (const char* paths = std::getenv("DYLD_FALLBACK_LIBRARY_PATH"); paths != nullptr && *paths != '\0') {
+        return std::system(("DYLD_FALLBACK_LIBRARY_PATH=\"" + std::string(paths) + "\" " + command).c_str());
+    }
+#endif
+    return runShell(command);
+}
+
 constexpr std::uint32_t Handle = 7;
 constexpr std::uint8_t GraphicsMemory = 0x0a;
 constexpr std::uint8_t ComputeMemory = 5;
@@ -149,8 +158,8 @@ struct Layout {
     std::uint32_t* label = nullptr;
 };
 
-Layout allocate(std::size_t bytes = BlockBytes, std::size_t registrationBytes = 0, bool cpu = true) {
-    auto* const block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
+Layout allocate(std::size_t bytes = BlockBytes, std::size_t registrationBytes = 0, bool cpu = true, std::uintptr_t above = 0) {
+    auto* const block = static_cast<std::byte*>(above == 0 ? GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536) : GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(above, bytes, 65536));
     check(block != nullptr, "cannot allocate guest memory");
     GuestArena::GuestArenaCommit_nid_postfix(block, bytes, 0x04, bytes);
 #ifdef __linux__
@@ -301,7 +310,7 @@ void testCaptureAndReplay(const std::filesystem::path& tool, bool pipelines) {
 #ifdef _WIN32
         command = "\"" + command + "\"";
 #endif
-        const auto code = std::system(command.c_str());
+        const auto code = runShell(command);
         check(code == 0, "agc_frame_replay " + options + " exited with " + std::to_string(code));
         check(readFile(firstDump) == first, "the replay " + options + " did not reproduce the first copy");
         check(readFile(secondDump) == second, "the replay " + options + " did not reproduce the second copy");
@@ -382,7 +391,7 @@ void testSubpageRanges(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     check(code == 0, "agc_frame_replay of a capture with sub-page ranges exited with " + std::to_string(code));
     check(readFile(targetDump) == bytes, "the replay did not reproduce the copy");
     check(readFile(firstDump) == std::vector<std::byte>{std::byte{0x5a}}, "the replay did not restore the one-byte range");
@@ -444,7 +453,7 @@ void testConcurrentCopies(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     check(code == 0, "agc_frame_replay exited with " + std::to_string(code));
     const auto replayed = readFile(dump);
     check(replayed.size() == Copies * DataBytes, "the replay dumped " + std::to_string(replayed.size()) + " bytes of the copy targets");
@@ -497,7 +506,7 @@ void testParkedRewindReplays(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     check(code == 0, "agc_frame_replay exited with " + std::to_string(code));
     check(readFile(dump) == copied, "the replay did not run the copy chained from the released REWIND tail");
 }
@@ -560,7 +569,7 @@ void testRewindTargetReuse(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     check(code == 0, "agc_frame_replay exited with " + std::to_string(code));
     const auto replayedFirst = readFile(firstDump);
     const auto replayedSecond = readFile(secondDump);
@@ -646,7 +655,7 @@ public:
 #ifdef _WIN32
         command = "\"" + command + "\"";
 #endif
-        const auto code = std::system(command.c_str());
+        const auto code = runShell(command);
         const auto errors = readFile(log);
         check(code == 0, "agc_frame_replay of " + directory.filename().string() + " exited with " + std::to_string(code) + ": " + std::string(reinterpret_cast<const char*>(errors.data()), errors.size()));
         const auto bytes = readFile(dump);
@@ -821,7 +830,7 @@ void testReservationError(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    check(std::system(command.c_str()) != 0, "the replay accepted an incompatible reservation on the second pass");
+    check(runShell(command) != 0, "the replay accepted an incompatible reservation on the second pass");
     const auto errors = readFile(log);
     check(std::string(reinterpret_cast<const char*>(errors.data()), errors.size()).find("EOP flip token is reserved for a different flip") != std::string::npos, "the repeated replay did not report the incompatible reservation");
     const auto report = readFile(result);
@@ -999,7 +1008,7 @@ void testSingleSampleDepthPasses(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     const auto errors = readFile(log);
     check(code == 0, "agc_frame_replay --repeat 2 of the single-sample depth frame exited with " + std::to_string(code) + ": " + std::string(reinterpret_cast<const char*>(errors.data()), errors.size()));
     const auto copies = readFile(dump);
@@ -1158,7 +1167,7 @@ void testMultisampleDepth(const std::filesystem::path& tool, bool faultsOnly) {
 #ifdef _WIN32
         command = "\"" + command + "\"";
 #endif
-        const auto code = std::system(command.c_str());
+        const auto code = runShell(command);
         const auto errors = readFile(log);
         check(code == 0, "agc_frame_replay --repeat " + std::to_string(passes) + " exited with " + std::to_string(code) + ": " + std::string(reinterpret_cast<const char*>(errors.data()), errors.size()));
         const auto copies = readFile(dump);
@@ -1200,7 +1209,7 @@ void testMultisampleDepth(const std::filesystem::path& tool, bool faultsOnly) {
 #ifdef _WIN32
             command = "\"" + command + "\"";
 #endif
-            const auto code = std::system(command.c_str());
+            const auto code = runShell(command);
 #ifdef _WIN32
             _putenv_s("APS5_REPLAY_RESET_FAULT_FOR_TEST", "");
 #else
@@ -1217,7 +1226,7 @@ void testMultisampleDepth(const std::filesystem::path& tool, bool faultsOnly) {
     replay(3);
 #ifdef __linux__
     const auto refusedLog = capture / "multisample depth unwatched.log";
-    const auto refused = std::system(("APS5_NO_WRITE_WATCH=1 \"" + tool.string() + "\" \"" + capture.string() + "\" --strict > /dev/null 2> \"" + refusedLog.string() + "\"").c_str());
+    const auto refused = runShell("APS5_NO_WRITE_WATCH=1 \"" + tool.string() + "\" \"" + capture.string() + "\" --strict > /dev/null 2> \"" + refusedLog.string() + "\"");
     const auto refusal = readFile(refusedLog);
     check(refused != 0 && std::string(reinterpret_cast<const char*>(refusal.data()), refusal.size()).find("write watch does not cover") != std::string::npos, "the replay accepted a watched range without the guest write watch");
 #endif
@@ -1292,7 +1301,7 @@ std::vector<std::byte> replayed(const std::filesystem::path& tool, const std::fi
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto code = std::system(command.c_str());
+    const auto code = runShell(command);
     check(code == 0, "agc_frame_replay exited with " + std::to_string(code));
     return readFile(dump);
 }
@@ -1479,8 +1488,8 @@ void testFilledRewindTail(const std::filesystem::path& tool) {
 void testRewindFilledAcrossChunks(const std::filesystem::path& tool) {
     constexpr std::size_t BulkBytes = 64u << 20;
     const auto layout = allocate();
-    const auto bulk = allocate(BulkBytes);
-    const auto jumped = allocate();
+    const auto bulk = allocate(BulkBytes, 0, true, static_cast<std::uintptr_t>(at(layout.base)) + BlockBytes);
+    const auto jumped = allocate(BlockBytes, 0, true, static_cast<std::uintptr_t>(at(bulk.base)) + BulkBytes);
     check(at(layout.base) < at(bulk.base) && at(bulk.base) < at(jumped.base), "the guest allocations do not ascend");
     auto output = std::make_shared<Output>();
     AgcDriverRegisterVideoOutput_nid_postfix(Handle, output);
@@ -1687,7 +1696,7 @@ void testUnfinishedReplayExits(const std::filesystem::path& tool) {
 #ifdef _WIN32
     command = "\"" + command + "\"";
 #endif
-    const auto status = std::system(command.c_str());
+    const auto status = runShell(command);
 #ifdef _WIN32
     const auto code = status;
 #else

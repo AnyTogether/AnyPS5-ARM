@@ -84,3 +84,4 @@ macos   guest_complex_trig_long         New upstream checks (ctanhl/catanhl, 9e0
 macos   guest_event_flag_wake           New upstream checks (16329049af) of event flag writes into a read-only host page; aborts without a message on macOS. Which check fails is not known yet.
 macos   guest_host_streams              Upstream changed its checks (d896a03686 to 400620f390: closed stdin child, startup errno); aborts without a message on macOS. Which check fails is not known yet.
 macos   guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
+macos   agc_driver_frame_replay_multisample_depth(_faults)?  MoltenVK: the 4-sample depth draw and its DB depth copies cover 0 texels before the capture starts (the single-sample variants pass).
