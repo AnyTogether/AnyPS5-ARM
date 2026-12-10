@@ -29,16 +29,19 @@ public struct GamePatches: Decodable {
 
     public let patches: [Patch]
     public let resolution: Resolution?
+    let imageBase: String?
 
     enum CodingKeys: String, CodingKey {
         case patches
         case resolution
+        case imageBase
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         patches = try container.decodeIfPresent([Patch].self, forKey: .patches) ?? []
         resolution = try container.decodeIfPresent(Resolution.self, forKey: .resolution)
+        imageBase = try container.decodeIfPresent(String.self, forKey: .imageBase)
     }
 
     public static func load(titleID: String, from directory: URL) -> GamePatches? {
@@ -48,6 +51,7 @@ public struct GamePatches: Decodable {
     }
 
     struct Segment {
+        let name: String
         let vmaddr: UInt64
         let fileoff: UInt64
         let filesize: UInt64
@@ -63,10 +67,11 @@ public struct GamePatches: Decodable {
             let command = SelfUnwrap.u32(data, cursor)
             let size = Int(SelfUnwrap.u32(data, cursor + 4))
             if command == 0x19 {
+                let name = String(decoding: data[(cursor + 8)..<(cursor + 24)].prefix { $0 != 0 }, as: UTF8.self)
                 let vmaddr = SelfUnwrap.u64(data, cursor + 24)
                 let fileoff = SelfUnwrap.u64(data, cursor + 40)
                 let filesize = SelfUnwrap.u64(data, cursor + 48)
-                if filesize != 0 { result.append(Segment(vmaddr: vmaddr, fileoff: fileoff, filesize: filesize)) }
+                if filesize != 0 { result.append(Segment(name: name, vmaddr: vmaddr, fileoff: fileoff, filesize: filesize)) }
             }
             guard size > 0 else { break }
             cursor += size
@@ -79,6 +84,15 @@ public struct GamePatches: Decodable {
             return Int(segment.fileoff + address - segment.vmaddr)
         }
         throw SelfUnwrap.Refused(reason: "0x\(String(address, radix: 16)) is not in a file-backed segment")
+    }
+
+    func resolve(_ segments: [Segment], _ text: String) throws -> UInt64 {
+        let address = GamePatches.address(text)
+        guard let imageBase else { return address }
+        let base = GamePatches.address(imageBase)
+        guard let image = segments.first(where: { $0.name == "__ELF0" }) else { throw SelfUnwrap.Refused(reason: "no __ELF0 segment to place \(text) against") }
+        guard address >= base else { throw SelfUnwrap.Refused(reason: "\(text) is below the image base \(imageBase)") }
+        return image.vmaddr + (address - base)
     }
 
     static func bytes(_ hex: String) -> [UInt8] {
@@ -108,7 +122,7 @@ public struct GamePatches: Decodable {
                 let original = GamePatches.bytes(edit.original)
                 let replacement = GamePatches.bytes(edit.replacement)
                 guard original.count == replacement.count else { throw SelfUnwrap.Refused(reason: "\(patch.name): original and replacement at \(edit.address) differ in length") }
-                let offset = try GamePatches.fileOffset(list, GamePatches.address(edit.address), original.count)
+                let offset = try GamePatches.fileOffset(list, try resolve(list, edit.address), original.count)
                 let current = Array(data[offset..<(offset + original.count)])
                 if current == original {
                     planned.append((offset, replacement))
@@ -134,7 +148,7 @@ public struct GamePatches: Decodable {
         var height: Int?
         for field in resolution.fields {
             let instruction = GamePatches.bytes(field.instruction)
-            guard let offset = try? GamePatches.fileOffset(list, GamePatches.address(field.address), instruction.count) else { return nil }
+            guard let address = try? resolve(list, field.address), let offset = try? GamePatches.fileOffset(list, address, instruction.count) else { return nil }
             let prefix = Array(instruction.prefix(field.offset))
             guard Array(data[offset..<(offset + prefix.count)]) == prefix else { return nil }
             if field.value == "width" { width = offset + field.offset }

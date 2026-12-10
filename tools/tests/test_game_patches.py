@@ -12,9 +12,9 @@ BASE = 0x140000000
 SEGMENT_OFFSET = 0x1000
 
 
-def executable(body):
-    """A Mach-O header with one segment mapping `body` at BASE + SEGMENT_OFFSET."""
-    command = struct.pack("<II16sQQQQiiII", game_patches.LC_SEGMENT_64, 72, b"__ELF0", BASE + SEGMENT_OFFSET, len(body), SEGMENT_OFFSET, len(body), 5, 5, 0, 0)
+def executable(body, base=BASE, name=b"__ELF0"):
+    """A Mach-O header with one segment mapping `body` at base + SEGMENT_OFFSET."""
+    command = struct.pack("<II16sQQQQiiII", game_patches.LC_SEGMENT_64, 72, name, base + SEGMENT_OFFSET, len(body), SEGMENT_OFFSET, len(body), 5, 5, 0, 0)
     header = struct.pack("<IiiIIIII", game_patches.MH_MAGIC_64, 0x01000007, 3, 2, 1, len(command), 0, 0)
     image = bytearray(header + command)
     image += bytes(SEGMENT_OFFSET - len(image))
@@ -59,6 +59,22 @@ class GamePatchTests(unittest.TestCase):
         self.assertEqual(results, [("resolution", "applied")])
         self.assertEqual(body, original)
 
+    def test_image_base_moves_addresses_to_where_the_image_is(self):
+        (self.root / "TEST00003.json").write_text(json.dumps({"imageBase": "0x400000", "patches": [{"name": "jump", "edits": [
+            {"address": hex(0x400000 + 12), "original": "0f84", "replacement": "90e9"}]}]}), encoding="utf-8")
+        for base in (0x400000 - SEGMENT_OFFSET, BASE):
+            with self.subTest(base=hex(base)):
+                self.eboot.write_bytes(executable(bytes(12) + bytes.fromhex("0f84") + bytes(2), base))
+                self.assertEqual(game_patches.apply(self.eboot, "TEST00003", self.root), [("jump", "applied")])
+                self.assertEqual(self.eboot.read_bytes()[SEGMENT_OFFSET + 12:SEGMENT_OFFSET + 14], bytes.fromhex("90e9"))
+
+    def test_image_base_needs_an_elf0_segment(self):
+        (self.root / "TEST00003.json").write_text(json.dumps({"imageBase": "0x400000", "patches": [{"name": "jump", "edits": [
+            {"address": "0x40000c", "original": "0f84", "replacement": "90e9"}]}]}), encoding="utf-8")
+        self.eboot.write_bytes(executable(bytes(16), name=b"__TEXT"))
+        with self.assertRaises(ValueError):
+            game_patches.apply(self.eboot, "TEST00003", self.root)
+
     def test_title_without_patches(self):
         self.eboot.write_bytes(executable(bytes(16)))
         self.assertEqual(game_patches.apply(self.eboot, "NONE00000", self.root), [])
@@ -98,6 +114,7 @@ class GamePatchTests(unittest.TestCase):
                 for edit in patch["edits"]:
                     self.assertEqual(len(bytes.fromhex(edit["original"])), len(bytes.fromhex(edit["replacement"])), path.name)
                     int(edit["address"], 16)
+            self.assertEqual(game_patches.definition(path.stem).get("imageBase"), "0x400000", path.name)
             section = game_patches.definition(path.stem).get("resolution")
             if section is not None:
                 self.assertIn(section["default"], section["choices"], path.name)
