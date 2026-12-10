@@ -47,7 +47,13 @@ struct Push {
     std::uint32_t rowBegin;
     std::uint32_t pipeBankXor;
     std::uint32_t splitStride;
+    std::uint32_t singlePhase;
 };
+
+std::uint32_t SinglePhase(const DetileWindow& window, std::uint64_t sourceBase, bool retile) {
+    if (!window.singleBlocks || retile) return 0xffffffffu;
+    return static_cast<std::uint32_t>((window.singleBlockOffset - sourceBase) & 255u);
+}
 
 std::uint32_t BlockBytesFor(TextureTileMode tileMode) {
     switch (tileMode) {
@@ -102,6 +108,8 @@ std::vector<DetileWindow> OversizedBands(const Context& context, TextureTileMode
         band.linearBase = linearBuffer ? band.rowBegin * layout.pitchBytes : 0u;
         band.linearBytes = linearBuffer ? std::min<std::uint64_t>(layout.linearSize - band.linearBase, static_cast<std::uint64_t>(band.rowEnd - band.rowBegin) * layout.pitchBytes) : 0u;
         band.pipeBankXor = window.pipeBankXor;
+        band.singleBlocks = window.singleBlocks;
+        band.singleBlockOffset = window.singleBlockOffset + band.tiledBase;
         if (band.rangeBegin < band.rangeEnd) bands.push_back(band);
     }
     return bands;
@@ -357,6 +365,7 @@ void TextureDetiler::checkWindow(const TileMipLayout& layout, const DetileWindow
 }
 
 void TextureDetiler::Dispatch(VkCommandBuffer commands, TextureTileMode tileMode, std::uint32_t elementBytes, VkBuffer source, std::uint64_t sourceOffset, VkBuffer destination, std::uint64_t destinationOffset, const TileMipLayout& layout, bool retile, std::uint32_t slice, bool thick, const DetileWindow& window) {
+    Require(!(window.singleBlocks && retile), "single-block expansion applies to detiling only");
     Require(commands != VK_NULL_HANDLE, "texture detiling requires an active command buffer");
     Require(window.rangeBegin < window.rangeEnd && window.tiledBase <= window.rangeBegin, "texture detiling window is empty");
     Require(source != VK_NULL_HANDLE && destination != VK_NULL_HANDLE, "texture detiling requires source and destination buffers");
@@ -420,6 +429,7 @@ void TextureDetiler::Dispatch(VkCommandBuffer commands, TextureTileMode tileMode
     push.rowBegin = window.rowBegin;
     push.pipeBankXor = window.pipeBankXor ^ layerBankXor(tileMode, elementBytes, layout, slice);
     push.splitStride = layout.gcnSplitStride;
+    push.singlePhase = SinglePhase(window, sourceBase, retile);
     context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push), &push);
     const auto groupsX = (columnEnd - window.columnBegin + 7u) / 8u;
     const auto groupsY = (rowEnd - window.rowBegin + 7u) / 8u;
@@ -708,6 +718,7 @@ void TextureDetiler::DispatchHtileCheck(VkCommandBuffer commands, VkBuffer htile
 }
 
 void TextureDetiler::DispatchImage(VkCommandBuffer commands, TextureTileMode tileMode, std::uint32_t elementBytes, VkBuffer tiled, std::uint64_t tiledOffset, VkImageView view, const TileMipLayout& layout, bool retile, std::uint32_t slice, const DetileWindow& window) {
+    Require(!(window.singleBlocks && retile), "single-block expansion applies to detiling only");
     Require(commands != VK_NULL_HANDLE, "texture detiling requires an active command buffer");
     Require(window.rangeBegin < window.rangeEnd && window.tiledBase <= window.rangeBegin, "texture detiling window is empty");
     Require(tiled != VK_NULL_HANDLE && view != VK_NULL_HANDLE, "texture detiling requires a tiled buffer and an image view");
@@ -766,6 +777,7 @@ void TextureDetiler::DispatchImage(VkCommandBuffer commands, TextureTileMode til
     push.rowBegin = window.rowBegin;
     push.pipeBankXor = window.pipeBankXor ^ layerBankXor(tileMode, elementBytes, layout, slice);
     push.splitStride = layout.gcnSplitStride;
+    push.singlePhase = SinglePhase(window, base, retile);
     context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, imagePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push), &push);
     const auto groupsX = (columnEnd - window.columnBegin + 7u) / 8u;
     const auto groupsY = (rowEnd - window.rowBegin + 7u) / 8u;
