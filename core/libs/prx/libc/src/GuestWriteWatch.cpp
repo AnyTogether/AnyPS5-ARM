@@ -1460,8 +1460,8 @@ public:
         {
             const Lock lock(_lock, SiteTraps);
             if (!trapCovers(begin, end) && !resolvingCovers(begin, end, Owner::Any)) {
-                _hostWrites.emplace_back(begin, end);
-                _openHostWrites.fetch_add(1, std::memory_order_release);
+                _untrapped.emplace_back(begin, end);
+                _openUntrapped.fetch_add(1, std::memory_order_release);
                 return true;
             }
             for (const auto& [first, last] : _traps)
@@ -1470,6 +1470,18 @@ public:
         for (const auto page : trapped)
             if (!resolveDetached(page)) break;
         return false;
+    }
+
+    void EndUntrapped(std::uintptr_t begin, std::uintptr_t end) {
+        if (!_available || end <= begin) return;
+        begin = pageStart(begin);
+        end = pageEnd(end);
+        if (end <= begin || _openUntrapped.load(std::memory_order_acquire) == 0) return;
+        const Lock lock(_lock, SiteEndHost);
+        const auto found = std::find(_untrapped.begin(), _untrapped.end(), std::pair{begin, end});
+        if (found == _untrapped.end()) return;
+        _untrapped.erase(found);
+        _openUntrapped.fetch_sub(1, std::memory_order_release);
     }
 
     void OpenImport(std::uintptr_t begin, std::uintptr_t end) {
@@ -1557,6 +1569,8 @@ public:
         if (std::any_of(same, other, [&](const auto& trap) { return trap.second == end; })) return true;
         for (const auto& [hostBegin, hostEnd] : _hostWrites)
             if (hostBegin < last && first < hostEnd) return false;
+        for (const auto& [untrappedBegin, untrappedEnd] : _untrapped)
+            if (untrappedBegin < last && first < untrappedEnd) return false;
         if (::mprotect(reinterpret_cast<void*>(first), last - first, PROT_NONE) != 0) return false;
         _traps.emplace(begin, end);
         forEachPage(first, last, [](std::uintptr_t, std::uint8_t& state) { state |= ReadTrapped; });
@@ -2322,6 +2336,8 @@ private:
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
     // The entries of _hostWrites, read without the lock: EndHostWrite takes the lock only when one is open.
     std::atomic<std::size_t> _openHostWrites{0};
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _untrapped;
+    std::atomic<std::size_t> _openUntrapped{0};
     std::map<std::uintptr_t, std::uintptr_t> _opened;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _ownStores;
     std::multimap<std::uintptr_t, std::uintptr_t> _traps;
@@ -3139,7 +3155,7 @@ bool GuestWriteWatchBeginUntrappedAccess_nid_postfix(const void* pointer, std::s
 void GuestWriteWatchEndUntrappedAccess_nid_postfix(const void* pointer, std::size_t bytes) {
 #if defined(__APPLE__)
     const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
-    if (bytes != 0 && begin + bytes > begin) Watch::Get().EndHostWrite(begin, begin + bytes);
+    if (bytes != 0 && begin + bytes > begin) Watch::Get().EndUntrapped(begin, begin + bytes);
 #elif defined(APS5_LINUX_READ_TRAPS) || defined(APS5_WINDOWS_READ_TRAPS)
     const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
     if (bytes != 0 && begin + bytes > begin) ReadTraps::Get().EndHostWrite(begin, begin + bytes);
