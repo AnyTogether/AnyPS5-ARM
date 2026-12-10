@@ -2688,9 +2688,11 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
             state->subgroup.subgroupSize > 32u && (subgroupSize.requiredSubgroupSizeStages & VK_SHADER_STAGE_FRAGMENT_BIT) != 0 && std::getenv("APS5_NO_PIXEL_WAVE32") == nullptr;
         state->maxComputeSubgroupSize = subgroupSize.maxSubgroupSize;
         state->minComputeSubgroupSize = subgroupSize.minSubgroupSize;
-        state->computeFullSubgroups = state->computeWave32 && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE;
+        const bool anySize = subgroupSize.minSubgroupSize < 32u && state->driverId != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+        state->computeFullSubgroups = subgroupSizeFeatures.subgroupSizeControl == VK_TRUE && subgroupSizeFeatures.computeFullSubgroups == VK_TRUE &&
+            subgroupSize.maxSubgroupSize >= 32u && (state->computeWave32 || anySize);
     }
-    if (state->computeWave32 || state->meshWave32 || state->pixelWave32) {
+    if (state->computeWave32 || state->meshWave32 || state->pixelWave32 || state->computeFullSubgroups) {
         subgroupSizeFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT};
         subgroupSizeFeatures.subgroupSizeControl = VK_TRUE;
         subgroupSizeFeatures.computeFullSubgroups = state->computeFullSubgroups ? VK_TRUE : VK_FALSE;
