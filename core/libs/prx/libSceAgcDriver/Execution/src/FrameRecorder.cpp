@@ -35,6 +35,8 @@ extern char** environ;
 #endif
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 namespace AgcDriver {
@@ -131,6 +133,65 @@ std::uint64_t fileBackedEnd(const HostMapping::Mapping& mapping) {
         else unreadable = middle;
     }
     return mapping.start + unreadable * page;
+}
+#endif
+
+#ifdef __APPLE__
+struct HostRegion {
+    std::uint64_t start;
+    std::uint64_t end;
+    bool readable;
+    bool writable;
+    bool executable;
+    bool shared;
+    bool fileBacked;
+};
+
+std::uint32_t windowsProtection(const HostRegion& region) {
+    if (region.executable) return region.writable ? 0x40u : region.readable ? 0x20u : 0x10u;
+    if (region.writable) return 0x04u;
+    return region.readable ? 0x02u : 0x01u;
+}
+
+bool pageReadable(std::uint64_t address) {
+    char byte = 0;
+    mach_vm_size_t read = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, 1, reinterpret_cast<mach_vm_address_t>(&byte), &read) == KERN_SUCCESS && read == 1;
+}
+
+std::uint64_t fileBackedEnd(const HostRegion& region) {
+    if (!region.fileBacked || !region.readable) return region.end;
+    const auto page = static_cast<std::uint64_t>(vm_page_size);
+    if (pageReadable(region.end - page)) return region.end;
+    if (!pageReadable(region.start)) return region.start;
+    std::uint64_t readable = 0;
+    std::uint64_t unreadable = (region.end - region.start) / page - 1;
+    while (unreadable - readable > 1) {
+        const auto middle = readable + (unreadable - readable) / 2;
+        if (pageReadable(region.start + middle * page)) readable = middle;
+        else unreadable = middle;
+    }
+    return region.start + unreadable * page;
+}
+
+template <typename Visit>
+void walkHostRegions(std::uint64_t begin, std::uint64_t end, Visit&& visit) {
+    for (mach_vm_address_t cursor = begin; cursor < end;) {
+        mach_vm_address_t address = cursor;
+        mach_vm_size_t size = 0;
+        vm_region_extended_info_data_t info{};
+        mach_msg_type_number_t count = VM_REGION_EXTENDED_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        const auto result = mach_vm_region(mach_task_self(), &address, &size, VM_REGION_EXTENDED_INFO, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+        if (result == KERN_INVALID_ADDRESS) return;
+        if (result != KERN_SUCCESS) throw std::runtime_error(std::string("frame capture: mach_vm_region failed: ") + mach_error_string(result));
+        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+        if (address >= end) return;
+        if (address + size <= cursor) throw std::runtime_error("frame capture: mach_vm_region went backwards");
+        const bool shared = info.share_mode == SM_SHARED || info.share_mode == SM_TRUESHARED || info.share_mode == SM_SHARED_ALIASED || info.share_mode == SM_LARGE_PAGE;
+        visit(HostRegion{address, address + size, (info.protection & VM_PROT_READ) != 0, (info.protection & VM_PROT_WRITE) != 0, (info.protection & VM_PROT_EXECUTE) != 0, shared, info.external_pager != 0});
+        cursor = address + size;
+    }
 }
 #endif
 
@@ -822,8 +883,55 @@ std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
         });
     }
     return result;
+#elif defined(__APPLE__)
+    std::uintptr_t base = 0;
+    std::size_t size = 0;
+    GuestArena::GuestArenaRange_nid_postfix(&base, &size);
+    if (size == 0) throw std::runtime_error("frame capture: the guest arena is not reserved");
+    std::vector<Range> result;
+    for (const auto& allocation : GuestAllocations::GuestAllocationsAcquireAll_nid_postfix()) {
+        if (!allocation->readable && !allocation->gpu) continue;
+        const auto first = allocation->address;
+        const auto end = first + allocation->bytes;
+        const auto firstRange = result.size();
+        const bool host = first < base || end > base + size;
+        const auto access = (allocation->readable ? FrameRangeAccess::Readable : 0u) | (allocation->writable ? FrameRangeAccess::Writable : 0u) | (allocation->gpu ? FrameRangeAccess::Gpu : 0u);
+        walkHostRegions(first, end, [&](const HostRegion& region) {
+            const auto add = [&](std::uint64_t address, std::uint64_t regionEnd, bool readable, std::uint32_t protection, bool trapped) {
+                if (address >= regionEnd) return;
+                Range range;
+                range.address = address;
+                range.bytes = regionEnd - address;
+                range.protection = protection;
+                range.access = access;
+                range.readable = readable;
+                range.trapped = trapped;
+                if (host) range.kind = FrameRangeKind::Host;
+                else if (GuestMemory::Watched(range.address, static_cast<std::size_t>(range.bytes))) range.kind = FrameRangeKind::Watched;
+                else if (!region.shared && !region.fileBacked) range.kind = FrameRangeKind::Unwatched;
+                else range.kind = FrameRangeKind::Section;
+                auto& last = result.empty() ? range : result.back();
+                if (result.size() > firstRange && last.address + last.bytes == range.address && last.kind == range.kind && last.protection == range.protection && last.readable == range.readable && last.trapped == range.trapped && last.access == range.access) last.bytes += range.bytes;
+                else result.push_back(range);
+            };
+            const auto address = std::max<std::uint64_t>(first, region.start);
+            const auto regionEnd = std::min<std::uint64_t>(end, region.end);
+            if (!region.readable && !region.writable && !region.executable) {
+                std::vector<std::pair<std::uintptr_t, std::uintptr_t>> trapped;
+                GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(static_cast<std::uintptr_t>(address), static_cast<std::size_t>(regionEnd - address), [](void* context, std::uintptr_t begin, std::uintptr_t trapEnd) {
+                    static_cast<std::vector<std::pair<std::uintptr_t, std::uintptr_t>>*>(context)->emplace_back(begin, trapEnd);
+                }, &trapped);
+                for (const auto& [begin, trapEnd] : trapped) add(std::max<std::uint64_t>(begin, address), std::min<std::uint64_t>(trapEnd, regionEnd), true, allocation->writable ? 0x04u : 0x02u, true);
+                return;
+            }
+            const auto backed = std::clamp(fileBackedEnd(region), address, regionEnd);
+            add(address, backed, region.readable, windowsProtection(region), false);
+            add(backed, regionEnd, false, windowsProtection(region), false);
+        });
+    }
+    return result;
 #else
-    throw std::runtime_error("frame capture: guest memory capture is implemented on Windows and Linux only");
+    throw std::runtime_error("frame capture: guest memory capture is implemented on Windows, Linux and macOS only");
 #endif
 }
 
