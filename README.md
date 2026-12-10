@@ -10,6 +10,7 @@
 <a href="https://github.com/yripper"><img src="https://github.com/yripper.png?size=96" width="48" height="48" alt="yripper" title="yripper" /></a>
 <a href="https://github.com/hedibravofox"><img src="https://github.com/hedibravofox.png?size=96" width="48" height="48" alt="hedibravofox" title="hedibravofox" /></a>
 <a href="https://github.com/cnocnalog"><img src="https://github.com/cnocnalog.png?size=96" width="48" height="48" alt="cnocnalog" title="cnocnalog" /></a>
+<a href="https://github.com/slick-daddy"><img src="https://github.com/slick-daddy.png?size=96" width="48" height="48" alt="slick-daddy" title="slick-daddy" /></a>
 </p>
 
 **Run PS5 games natively on Apple silicon Macs.**
