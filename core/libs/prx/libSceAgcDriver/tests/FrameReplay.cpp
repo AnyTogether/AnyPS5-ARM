@@ -71,7 +71,7 @@ int runShell(const std::string& command) {
         return std::system(("DYLD_FALLBACK_LIBRARY_PATH=\"" + std::string(paths) + "\" " + command).c_str());
     }
 #endif
-    return runShell(command);
+    return std::system(command.c_str());
 }
 
 constexpr std::uint32_t Handle = 7;
