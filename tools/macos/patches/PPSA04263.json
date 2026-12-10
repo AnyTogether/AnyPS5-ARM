@@ -1,12 +1,13 @@
 {
     "title": "Grand Theft Auto V",
+    "imageBase": "0x400000",
     "patches": [
         {
             "name": "memory-base-above-macos-window",
             "description": "Content version 01.011.001. At startup the title stores a hard-coded memory base of 0x1000000000 (64 GiB) and later maps direct memory at fixed addresses above it; the first, physical 0x102000000 at 0x15B1400000 with SCE_KERNEL_MAP_FIXED, comes with no prior reservation. macOS reserves 0xFC0000000-0x7000000000 in every process, so the map aborts with \"fixed guest mapping 0x15b1400000+0x10000 overlaps a host region in the guest arena\"; answering it with ENOMEM instead makes the title call through a null pointer. The edit changes the movabs that loads the base to 0x7000000000, the first 64 GiB-aligned address above that window. With it the title starts and plays through the opening.",
             "edits": [
                 {
-                    "address": "0x1404c6beb",
+                    "address": "0x8b6beb",
                     "original": "48b80000000010000000",
                     "replacement": "48b80000000070000000"
                 }
