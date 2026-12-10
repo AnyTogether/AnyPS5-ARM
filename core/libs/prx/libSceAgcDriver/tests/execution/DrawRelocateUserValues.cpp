@@ -33,15 +33,22 @@
 namespace AgcDriver::DriverDetail {
 
 struct DriverTestAccess {
+    static DrawRelocationPending& Pending() {
+        static DrawRelocationPending pending;
+        return pending;
+    }
     static void SetPendingRelocation(std::uint64_t key, std::uint64_t alias, std::uint64_t identity, const std::shared_ptr<DrawEntry>& donor) {
-        auto& pending = Driver::Get().drawRelocationPending;
+        auto& pending = Pending();
         pending = {};
         pending.key = key;
         pending.alias = alias;
         pending.identity = identity;
         pending.donor = donor;
     }
-    static void LearnPendingRelocation() { Driver::Get().learnPendingRelocation(); }
+    static void LearnPendingRelocation() {
+        Driver::Get().learnPendingRelocation(Pending());
+        Pending() = {};
+    }
     static std::shared_ptr<const DrawRelocation> Relocation(std::uint64_t identity) {
         const auto found = Driver::Get().drawRelocations.find(identity);
         return found == Driver::Get().drawRelocations.end() ? nullptr : found->second;
