@@ -12,6 +12,7 @@
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -161,12 +162,29 @@ void DefaultEntryCapExceedsThePreviousOne() {
     Require(sightings == previousSightings, "the draw key sightings hold " + std::to_string(sightings) + " keys, not the " + std::to_string(previousSightings) + " of the previous entry cap");
 }
 
+void DefaultByteBudgetFollowsPhysicalMemory() {
+    using AgcDriver::DriverDetail::Driver;
+    constexpr std::uint64_t MiB = std::uint64_t{1} << 20u;
+    constexpr std::uint64_t GiB = std::uint64_t{1} << 30u;
+    Require(Driver::DrawCacheBytesFor(nullptr, std::nullopt) == 256 * MiB, "without a physical memory size the draw cache budget is not 256 MiB");
+    Require(Driver::DrawCacheBytesFor(nullptr, 2 * GiB) == 256 * MiB, "a 2 GiB machine does not get the 256 MiB floor");
+    Require(Driver::DrawCacheBytesFor(nullptr, 16 * GiB) == 1 * GiB, "a 16 GiB machine does not get a 1 GiB draw cache budget");
+    Require(Driver::DrawCacheBytesFor(nullptr, 64 * GiB) == 4 * GiB, "a 64 GiB machine does not get a 4 GiB draw cache budget");
+    Require(Driver::DrawCacheBytesFor(nullptr, 256 * GiB) == 4 * GiB, "a 256 GiB machine exceeds the 4 GiB draw cache cap");
+    Require(Driver::DrawCacheBytesFor("10485760", 64 * GiB) == 10 * MiB, "APS5_DRAW_CACHE_BYTES does not override the physical memory default");
+    Require(Driver::DrawCacheBytesFor("0", 64 * GiB) == 4 * GiB, "APS5_DRAW_CACHE_BYTES=0 does not keep the physical memory default");
+}
+
 }
 
 int main(int argc, char** argv) {
     try {
         const auto test = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
-        Require(argc == 1 || test == "--metadata-budget" || test == "--shared-result", "unknown draw cache capacity test argument");
+        Require(argc == 1 || test == "--metadata-budget" || test == "--shared-result" || test == "--byte-budget", "unknown draw cache capacity test argument");
+        if (test == "--byte-budget") {
+            DefaultByteBudgetFollowsPhysicalMemory();
+            return 0;
+        }
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
