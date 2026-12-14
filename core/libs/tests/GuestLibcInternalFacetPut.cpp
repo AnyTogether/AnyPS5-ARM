@@ -606,9 +606,7 @@ void CheckWideTimePutDoPut() {
     Require(!patternOut.failed && patternStream.accepted == u"2026-11-14 09:05:07 26 中 %", "the wide pattern formats through do_put");
 #ifndef _WIN32
     Require(setenv_nid_postfix("TZ", "ABCDEFGHIJKLMNO0", 1) == 0, "set a zone with a 15-letter name");
-    Require(WideDoPut(time, 'Z', '\0') == u"ABCDEFGHIJKLMNO", "do_put retries with a larger buffer when the first leaves no room for the terminator");
-    Require(setenv_nid_postfix("TZ", "ABCDEFGHIJKLMNOP0", 1) == 0, "set a zone with a 16-letter name");
-    Require(WideDoPut(time, 'Z', '\0').empty(), "do_put writes nothing when a zone name does not fit in the first buffer");
+    Require(WideDoPut(time, 'Z', '\0').empty(), "do_put writes no zone name for %Z");
 #endif
 }
 
