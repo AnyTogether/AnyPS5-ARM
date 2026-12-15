@@ -3,9 +3,14 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
+#include <cstddef>
 #include <set>
 
 namespace AgcDriver::Graphics {
+
+constexpr std::size_t LargePipelineSpirvWords = 65536;
+constexpr std::size_t LargePipelineStackBytes = std::size_t{64} << 20u;
+
 
 struct VertexInputLayout;
 class CommandState;

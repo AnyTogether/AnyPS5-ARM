@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <thread>
 
@@ -148,7 +149,34 @@ void TestFailureReportConcurrentDedup(int freeSlots) {
 
 }
 
+std::uint64_t DeepRecursion(std::uint32_t depth) {
+    volatile std::uint8_t frame[4096];
+    std::memset(const_cast<std::uint8_t*>(frame), static_cast<int>(depth & 0xffu), sizeof(frame));
+    if (depth == 0) return frame[0];
+    return DeepRecursion(depth - 1u) + frame[depth % sizeof(frame)];
+}
+
+void TestRunOnLargeStack() {
+    std::uint64_t sum = 0;
+    std::uint32_t mxcsr = 0;
+    _mm_setcsr(0x9fc0u);
+    Libc::RunOnLargeStack(std::size_t{64} << 20u, [&] {
+        mxcsr = _mm_getcsr();
+        sum = DeepRecursion(4096);
+    });
+    _mm_setcsr(0x1f80u);
+    Require(sum != 0 && mxcsr == 0x1f80u);
+    bool rethrown = false;
+    try {
+        Libc::RunOnLargeStack(std::size_t{1} << 20u, [] { throw std::runtime_error("large stack failure"); });
+    } catch (const std::runtime_error& error) {
+        rethrown = std::strcmp(error.what(), "large stack failure") == 0;
+    }
+    Require(rethrown);
+}
+
 int main() {
+    TestRunOnLargeStack();
     const auto initial = _mm_getcsr();
     _mm_setcsr(0x9fc0u);
     std::atomic<std::uint32_t> threadWorker{0};
