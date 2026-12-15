@@ -11,6 +11,9 @@ namespace AgcDriver::Graphics {
 constexpr std::size_t LargePipelineSpirvWords = 65536;
 constexpr std::size_t LargePipelineStackBytes = std::size_t{64} << 20u;
 
+inline VkPipelineCache PipelineCacheForSpirv(const Context& context, std::size_t words) {
+    return words > LargePipelineSpirvWords && !context.largePipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
+}
 
 struct VertexInputLayout;
 class CommandState;
