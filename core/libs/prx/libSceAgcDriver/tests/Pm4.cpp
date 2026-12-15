@@ -2903,6 +2903,22 @@ void testRewindControlCopy() {
     check(std::atomic_ref<std::uint32_t>(done).load() == 1, "the tail behind the last REWIND did not run");
 }
 
+void testRewindChain() {
+    constexpr std::size_t Links = 4096;
+    alignas(8) static std::array<std::uint32_t, Links> done{};
+    static std::vector<std::uint32_t> words;
+    words.clear();
+    for (std::size_t index = 0; index < Links; ++index) {
+        const auto rewind = makePacket(0x59, {0x80000000u});
+        const auto store = writeWord(done[index], static_cast<std::uint32_t>(index) + 1u);
+        words.insert(words.end(), rewind.begin(), rewind.end());
+        words.insert(words.end(), store.begin(), store.end());
+    }
+    submitWords(words);
+    AgcDriverWaitIdle_nid_postfix();
+    for (std::size_t index = 0; index < Links; ++index) check(std::atomic_ref<std::uint32_t>(done[index]).load() == index + 1u, "a tail of a long REWIND chain did not run");
+}
+
 void testRewindSize() {
     alignas(8) static std::uint32_t done = 0;
     for (const auto& rewind : {makePacket(0x59, {0x80000000u, 0}), makePacket(0x59, {0x80000000u, 0, 0})}) {
@@ -3512,7 +3528,7 @@ int main(int argc, char** argv) {
         const std::pair<const char*, void (*)()> ringModes[]{
             {"ring", testSubmissionRing}, {"ring-dump-record", testSubmissionRingDumpLeavesRecordingOpen}, {"ring-empty", testEmptySubmissionRing}, {"ring-disabled", testDisabledSubmissionRing},
             {"ring-invalid", testInvalidSubmissionRing}, {"ring-report", testSubmissionRingFailureReport}, {"stall-watchdog", testStallWatchdog},
-            {"stall-watchdog-invalid", testInvalidStallWatchdog}, {"stall-watchdog-rewind", testStallWatchdogRewind}, {"stall-watchdog-order", testStallWatchdogOrder}, {"order-signal", testOrderHoldWake}, {"order-hold-wait-invalid", testInvalidOrderHoldWait}, {"order-hold-wait-zero", testInvalidOrderHoldWait}, {"stall-clock", testStallClock}, {"stall-stale", testStallStale}, {"ring-words", testSubmissionRingWords}, {"ring-words-invalid", testInvalidSubmissionRingWords}, {"ring-oversized", testOversizedSubmissionRing}, {"stall-prompt-invalid", testInvalidStallPrompt}, {"stall-prompt-off", testStallPromptOff}, {"stall-prompt-zero", testStallPromptOff}, {"stall-prompt-rearm", testStallPromptRearm}, {"stall-prompt-real", testStallPromptRealPath}, {"stall-prompt-reentry", testStallPromptOneAtATime}, {"stall-prompt-quit", testStallPromptQuit}, {"stall-prompt-lock", testStallPromptLock}, {"stall-prompt-lock-unavailable", testStallPromptLockUnavailable}, {"rewind-trace", testRewindTailTrace}, {"rewind-copy", testRewindControlCopy}, {"rewind-size", testRewindSize}};
+            {"stall-watchdog-invalid", testInvalidStallWatchdog}, {"stall-watchdog-rewind", testStallWatchdogRewind}, {"rewind-chain", testRewindChain}, {"stall-watchdog-order", testStallWatchdogOrder}, {"order-signal", testOrderHoldWake}, {"order-hold-wait-invalid", testInvalidOrderHoldWait}, {"order-hold-wait-zero", testInvalidOrderHoldWait}, {"stall-clock", testStallClock}, {"stall-stale", testStallStale}, {"ring-words", testSubmissionRingWords}, {"ring-words-invalid", testInvalidSubmissionRingWords}, {"ring-oversized", testOversizedSubmissionRing}, {"stall-prompt-invalid", testInvalidStallPrompt}, {"stall-prompt-off", testStallPromptOff}, {"stall-prompt-zero", testStallPromptOff}, {"stall-prompt-rearm", testStallPromptRearm}, {"stall-prompt-real", testStallPromptRealPath}, {"stall-prompt-reentry", testStallPromptOneAtATime}, {"stall-prompt-quit", testStallPromptQuit}, {"stall-prompt-lock", testStallPromptLock}, {"stall-prompt-lock-unavailable", testStallPromptLockUnavailable}, {"rewind-trace", testRewindTailTrace}, {"rewind-copy", testRewindControlCopy}, {"rewind-size", testRewindSize}};
         if (argc == 2 && std::string(argv[1]) == "ring-report-heap") {
 #ifdef _WIN32
             testSubmissionRingFailureReportHeap();
