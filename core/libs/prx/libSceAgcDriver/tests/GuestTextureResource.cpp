@@ -771,6 +771,33 @@ void RunGuestTextureResourceTests() {
     const auto partial = DecodeTextureResource(pack(partialMips));
     Require(partial.lastLevel == 1 && partial.mipCount == 3, "a view over part of the mip chain decoded wrongly");
 
+    Fields fullChain = base;
+    fullChain.width = 512;
+    fullChain.height = 256;
+    fullChain.maxMip = 9;
+    fullChain.lastLevel = 9;
+    Require(DecodeTextureResource(pack(fullChain)).mipCount == 10, "a 512x256 T# with its full 10-level chain must decode");
+    Fields pastFullChain = fullChain;
+    pastFullChain.maxMip = 11;
+    const auto longChain = DecodeTextureResource(pack(pastFullChain));
+    Require(longChain.mipCount == 12 && FullMipChain(longChain) == 10 && HostMipLevels(longChain) == 10, "a 512x256 T# with 12 levels keeps its 12 guest levels and has 10 host levels");
+    pastFullChain.lastLevel = 11;
+    Require(DecodeTextureResource(pack(pastFullChain)).lastLevel == 11, "a view through the levels past the full chain keeps its last level");
+    pastFullChain.baseLevel = 10;
+    rejectFields(pastFullChain, "views a mip level past its full mip chain");
+    Fields deepVolume = base;
+    deepVolume.typeRaw = 10;
+    deepVolume.width = 4;
+    deepVolume.height = 4;
+    deepVolume.depth = 15;
+    deepVolume.maxMip = 4;
+    deepVolume.lastLevel = 4;
+    Require(DecodeTextureResource(pack(deepVolume)).mipCount == 5, "a 4x4x16 volume T# must count its chain by its depth");
+    deepVolume.maxMip = 5;
+    deepVolume.lastLevel = 5;
+    deepVolume.baseLevel = 5;
+    rejectFields(deepVolume, "views a mip level past its full mip chain");
+
     Fields pastLast = base;
     pastLast.base40 = 0x55ea000ull;
     pastLast.format = 71;
