@@ -4819,7 +4819,10 @@ void Write(std::uint64_t address, std::span<const std::byte> source, std::size_t
     if (source.empty()) return;
     // A store, as in WriteChanged.
     const ReadSiteScope site(ReadSite::Store);
-    FlushGpuWrites(address, source.size());
+    constexpr std::uint64_t trapGranule = 16384;
+    const auto pageBegin = address & ~(trapGranule - 1u);
+    const auto pageEnd = (address + source.size() + trapGranule - 1u) & ~(trapGranule - 1u);
+    FlushGpuWrites(pageBegin, static_cast<std::size_t>(pageEnd - pageBegin));
     const TimedAccess timed(CounterWrite, source.size());
     CountWriteCaller(__builtin_return_address(0));
     auto* destination = reinterpret_cast<void*>(address);
