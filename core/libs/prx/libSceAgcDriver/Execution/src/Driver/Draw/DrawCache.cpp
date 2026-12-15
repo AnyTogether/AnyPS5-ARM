@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/DeferredLabels.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/WriteEvidence.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include <cstdlib>
 #include <mutex>
 
@@ -71,12 +72,17 @@ std::size_t Driver::DrawKeySightingKeys() {
     return std::min<std::size_t>(DrawCacheEntries(), 65536) * DrawKeySightings::Ways;
 }
 
+std::uint64_t Driver::DrawCacheBytesFor(const char* text, std::optional<std::uint64_t> physicalBytes) {
+    const auto parsed = text != nullptr ? std::strtoull(text, nullptr, 10) : 0ull;
+    if (parsed != 0) return static_cast<std::uint64_t>(parsed);
+    constexpr std::uint64_t smallest = std::uint64_t{256} << 20u;
+    constexpr std::uint64_t largest = std::uint64_t{4} << 30u;
+    if (!physicalBytes) return smallest;
+    return std::clamp(*physicalBytes / 16u, smallest, largest);
+}
+
 std::uint64_t Driver::DrawCacheBytes() {
-    static const std::uint64_t bytes = [] {
-        const char* text = std::getenv("APS5_DRAW_CACHE_BYTES");
-        const auto parsed = text != nullptr ? std::strtoull(text, nullptr, 10) : 0ull;
-        return parsed != 0 ? static_cast<std::uint64_t>(parsed) : std::uint64_t{256} << 20u;
-    }();
+    static const std::uint64_t bytes = DrawCacheBytesFor(std::getenv("APS5_DRAW_CACHE_BYTES"), ReadPhysicalMemoryBytes());
     return bytes;
 }
 
