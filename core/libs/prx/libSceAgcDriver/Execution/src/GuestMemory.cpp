@@ -1074,11 +1074,11 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
         // unmapping and protection change). A thread inside a mutation, one that finds the registry
         // busy, and memory the registry does not hold query the kernel as before.
         static const bool noRegistryAnswers = std::getenv("APS5_NO_REGION_CACHE") != nullptr;
-        const auto watchWritableOver = [](std::uintptr_t from, std::uintptr_t to) {
+        const auto watchAllowsOver = [](std::uintptr_t from, std::uintptr_t to, int wanted) {
             for (std::uintptr_t at = from; at < to;) {
                 std::uintptr_t runEnd = to;
                 const int protection = GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(at, to, &runEnd);
-                if (protection < 0 || (protection & PROT_WRITE) == 0 || runEnd <= at) return false;
+                if (protection < 0 || (protection & wanted) == 0 || runEnd <= at) return false;
                 at = runEnd;
             }
             return true;
@@ -1139,10 +1139,10 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
             continue;
         }
         const auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
-        const bool readable = (info.protection & VM_PROT_READ) != 0;
         const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
-        // A range the write watch protects is writable when the guest's own protection allows writes.
-        const bool writable = readable && (hostWritable || watchWritableOver(cursor, next));
+        // A range the write watch protects is accessible as the guest's own protection allows.
+        const bool readable = (info.protection & VM_PROT_READ) != 0 || watchAllowsOver(cursor, next, PROT_READ);
+        const bool writable = readable && (hostWritable || watchAllowsOver(cursor, next, PROT_WRITE));
         if (!emit(PageRun{cursor, next, readable, writable})) return true;
         cursor = next;
 #else
@@ -1443,14 +1443,6 @@ std::vector<std::uint64_t> PagesOf(std::span<const std::pair<std::uint64_t, std:
         for (auto page = begin; page < end; page += WritePageBytes) pages.push_back(page);
     }
     return pages;
-}
-
-bool ReadTrapped(std::uint64_t address, std::size_t bytes) {
-    bool trapped = false;
-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-    GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(static_cast<std::uintptr_t>(address), bytes, +[](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &trapped);
-#endif
-    return trapped;
 }
 
 std::vector<std::uint8_t> TrappedPages(std::span<const std::uint64_t> pages) {
@@ -4827,31 +4819,17 @@ void Write(std::uint64_t address, std::span<const std::byte> source, std::size_t
     if (source.empty()) return;
     // A store, as in WriteChanged.
     const ReadSiteScope site(ReadSite::Store);
-    constexpr std::uint64_t trapGranule = 16384;
-    const auto pageBegin = address & ~(trapGranule - 1u);
-    const auto pageEnd = (address + source.size() + trapGranule - 1u) & ~(trapGranule - 1u);
-    const auto pageBytes = static_cast<std::size_t>(pageEnd - pageBegin);
-    FlushGpuWrites(pageBegin, pageBytes);
+    FlushGpuWrites(address, source.size());
     const TimedAccess timed(CounterWrite, source.size());
     CountWriteCaller(__builtin_return_address(0));
     auto* destination = reinterpret_cast<void*>(address);
     // Stamped like a GPU write: a collect memoized for this packet would not see the page fault.
     // Every size goes through copyOwnBytes, which opens a watched page for the host store (Rosetta).
-    constexpr int flushes = 64;
-    bool trapped = false;
-    for (int flushed = 0; flushed == 0 || trapped; ++flushed) {
-        if (trapped) FlushGpuWrites(pageBegin, pageBytes);
-        trapped = false;
-        StoreOwnBytes(address, source.size(), [&](std::span<std::byte> image) {
-            if (flushed < flushes && !checkAccess(address, source.size(), true, nullptr) && ReadTrapped(pageBegin, pageBytes)) {
-                trapped = true;
-                return;
-            }
-            CheckRange(destination, source.size(), alignment, true);
-            copyOwnBytes(address, source);
-            if (!image.empty()) std::memcpy(image.data(), source.data(), source.size());
-        });
-    }
+    StoreOwnBytes(address, source.size(), [&](std::span<std::byte> image) {
+        CheckRange(destination, source.size(), alignment, true);
+        copyOwnBytes(address, source);
+        if (!image.empty()) std::memcpy(image.data(), source.data(), source.size());
+    });
 }
 
 }
