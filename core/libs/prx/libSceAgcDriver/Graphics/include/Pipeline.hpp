@@ -187,6 +187,7 @@ void ValidateProvokingVertex(const Context& context, const State& state, std::sp
 // Whether a fragment stage reads flat or per-vertex inputs, so that the provoking vertex shows.
 bool ReadsProvokingVertex(std::span<const CompiledShader> shaders);
 bool BarycentricPatches(const State& state, std::span<const CompiledShader> shaders);
+bool StripPatches(const State& state, std::span<const CompiledShader> shaders);
 // Whether the device can draw through the barycentric tessellation patch stages: tessellation and
 // geometry shaders. Without geometry shaders (MoltenVK) the recompiler keeps host interpolation, as the
 // patch stages' separate ClipDistance outputs fail MoltenVK's shader conversion, and a last provoking
