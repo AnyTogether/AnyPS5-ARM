@@ -1020,6 +1020,9 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
     pages.initialize();
     const auto end = address + bytes;
     auto cursor = address;
+#if defined(__APPLE__)
+    int trapQueries = 0;
+#endif
     while (cursor < end) {
         if (const auto* span = pages.spanOf(cursor)) {
             const auto value = span->load(cursor);
@@ -1140,8 +1143,14 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
         }
         const auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
         const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
-        // A range the write watch protects is accessible as the guest's own protection allows.
-        const bool readable = (info.protection & VM_PROT_READ) != 0 || watchAllowsOver(cursor, next, PROT_READ);
+        bool readable = (info.protection & VM_PROT_READ) != 0;
+        if (!readable && watchAllowsOver(cursor, next, PROT_READ)) {
+            std::uintptr_t trapped = 0;
+            GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(cursor, next - cursor, +[](void* context, std::uintptr_t begin, std::uintptr_t finish) { *static_cast<std::uintptr_t*>(context) += finish - begin; }, &trapped);
+            readable = trapped >= next - cursor;
+            if (!readable && trapQueries++ < 8) continue;
+        }
+        // A range the write watch protects is writable when the guest's own protection allows writes.
         const bool writable = readable && (hostWritable || watchAllowsOver(cursor, next, PROT_WRITE));
         if (!emit(PageRun{cursor, next, readable, writable})) return true;
         cursor = next;

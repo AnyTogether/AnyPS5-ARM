@@ -2150,6 +2150,24 @@ void CheckImportOverReadTraps() {
     Require(seen == 0x33, "a read after the import did not see the bytes its trap stores");
 }
 
+#if defined(__APPLE__)
+void CheckTrappedPageAccess() {
+    ::alarm(20);
+    constexpr std::size_t bytes = 4 * Block;
+    void* memory = AllocateWatched(bytes);
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    std::memset(memory, 0x11, bytes);
+    Require(CollectWritesUncached(base, bytes) != 0, "the trapped range is not collected");
+    Require(GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveUnderGpuMutex), "cannot set the read trap resolver");
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(base, bytes), "cannot trap reads of the range");
+    Require(TrappedBytes(base, bytes) == bytes, "the range is not trapped");
+    Require(Accessible(memory, bytes, false), "a page under a read trap is reported as unreadable guest memory");
+    Require(Accessible(memory, bytes, true), "a page under a read trap is reported as read-only guest memory");
+    Require(TrappedBytes(base, bytes) == bytes, "the access check took the read trap off");
+    GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(base, bytes);
+}
+#endif
+
 #if defined(__linux__)
 void CheckImportKeepsReadTraps() {
     ::alarm(20);
@@ -2966,6 +2984,13 @@ int main(int argc, char** argv) {
             std::cout << "import over read traps test passed\n";
             return 0;
         }
+#if defined(__APPLE__)
+        if (argc == 2 && std::string_view(argv[1]) == "--trapped-page-access") {
+            CheckTrappedPageAccess();
+            std::cout << "trapped page access test passed\n";
+            return 0;
+        }
+#endif
 #if defined(__linux__)
         if (argc == 2 && std::string_view(argv[1]) == "--import-keeps-read-traps") {
             CheckImportKeepsReadTraps();
