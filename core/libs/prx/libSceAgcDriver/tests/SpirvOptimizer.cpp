@@ -1,4 +1,5 @@
 #include "SpirvBackend/SpirvOptimizer.hpp"
+#include "SpirvBackend/SpirvPhiPacking.hpp"
 #include "SpirvBackend/SpirvSpecialization.hpp"
 #include <spirv-tools/libspirv.hpp>
 #include <spirv/unified1/spirv.hpp>
@@ -1032,6 +1033,90 @@ void testSpecializedPrivateCompositeTableLoad() {
     }
 }
 
+void testScalarPhisArePacked() {
+    const std::string head = R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%pair = OpTypeVector %uint 2
+%true = OpConstantTrue %bool
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%four = OpConstant %uint 4
+%half = OpConstant %float 0.5
+%main = OpFunction %void None %function
+%entry = OpLabel
+OpBranch %loop
+%loop = OpLabel
+)";
+    const std::string tail = R"(OpLoopMerge %exit %continue None
+OpBranchConditional %more %body %exit
+%body = OpLabel
+OpSelectionMerge %join None
+OpBranchConditional %true %left %join
+%left = OpLabel
+%sum = OpIAdd %uint %a %b
+OpBranch %join
+%join = OpLabel
+%x = OpPhi %uint %sum %left %a %body
+%y = OpPhi %uint %b %left %e %body
+OpBranch %continue
+%continue = OpLabel
+%next = OpIAdd %uint %x %one
+OpBranch %loop
+%exit = OpLabel
+OpReturn
+OpFunctionEnd
+)";
+    const std::string phis = R"(%a = OpPhi %uint %zero %entry %next %continue
+%b = OpPhi %uint %zero %entry %a %continue
+%f = OpPhi %float %half %entry %f %continue
+%c = OpPhi %uint %one %entry %b %continue
+%d = OpPhi %uint %zero %entry %y %continue
+%e = OpPhi %uint %one %entry %d %continue
+%more = OpULessThan %bool %a %four
+)";
+    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_1);
+    const auto input = assemble(head + phis + tail);
+    check(validator.Validate(input), "phi packing: invalid test input");
+    const auto output = ShaderRecompiler::PackScalarPhis(input);
+    check(validator.Validate(output), "phi packing: returned invalid SPIR-V");
+    check(opcodeCount(input, spv::OpPhi) == 8u && opcodeCount(output, spv::OpPhi) == 4u, "phi packing: scalar phis of one type were not packed by four");
+    check(opcodeCount(output, spv::OpTypeVector) == 2u, "phi packing: an existing vector type was declared again");
+    check(opcodeCount(output, spv::OpCompositeConstruct) == 4u, "phi packing: a predecessor does not build each packed value once");
+    std::map<std::uint32_t, std::vector<std::uint32_t>> extracts;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> constructs;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> packed;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> expected;
+    const auto visit = [](const std::vector<std::uint32_t>& words, spv::Op opcode, std::map<std::uint32_t, std::vector<std::uint32_t>>& found) {
+        for (std::size_t offset = 5; offset < words.size(); offset += words[offset] >> spv::WordCountShift) {
+            if ((words[offset] & spv::OpCodeMask) == static_cast<std::uint32_t>(opcode)) found[words[offset + 2u]] = {words.begin() + offset + 3u, words.begin() + offset + (words[offset] >> spv::WordCountShift)};
+        }
+    };
+    visit(output, spv::OpCompositeExtract, extracts);
+    visit(output, spv::OpCompositeConstruct, constructs);
+    visit(output, spv::OpPhi, packed);
+    visit(input, spv::OpPhi, expected);
+    for (const auto& [id, incoming] : expected) {
+        const auto extract = extracts.find(id);
+        if (extract == extracts.end()) {
+            check(packed.contains(id) && packed.at(id) == incoming, "phi packing: a lone phi changed");
+            continue;
+        }
+        const auto& edges = packed.at(extract->second.at(0));
+        check(edges.size() == incoming.size(), "phi packing: a packed phi lost a predecessor");
+        for (std::size_t edge = 0; edge + 1u < edges.size() && edge + 1u < incoming.size(); edge += 2u) {
+            check(edges[edge + 1u] == incoming[edge + 1u] && constructs.at(edges[edge]).at(extract->second.at(1)) == incoming[edge], "phi packing: a component has another phi's value");
+        }
+    }
+    check(ShaderRecompiler::PackScalarPhis(output) == output, "phi packing: a packed module changed again");
+}
+
 }
 
 int main() {
@@ -1052,6 +1137,7 @@ int main() {
     testSharedBooleanConstantsKeepTheirValues();
     testSpecializedPrivateCompositeTableLoad();
     testBallotsMergedIntoOneBlockShareOneBallot(optimizationEnabled);
+    testScalarPhisArePacked();
     if (failures != 0) {
         std::fprintf(stderr, "%d optimizer check(s) failed\n", failures);
         return 1;
