@@ -1600,6 +1600,7 @@ Recorder::~Recorder() {
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[gpu] recorder teardown: %s\n", error.what());
     }
+    static_cast<void>(context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device));
     setWriteOnlyHazards(false);
     if (open != nullptr) discard(std::move(open));
     ForgetHtileMasks_nid_no_patch(id);
