@@ -8,7 +8,12 @@ of such buffers (host imports of guest memory), and under Rosetta each of those 
 0.5-2.7 ms, most of the time vkQueueSubmit spends. MoltenVK 1.4 makes its allocations resident through
 an MTLResidencySet, so the patch makes the function return at once. The x86_64 slice is patched (the
 title runs under Rosetta), only when the function still starts with the expected frame setup, and the
-library is signed again ad hoc."""
+library is signed again ad hoc.
+
+--no-forced-inlining also lets the Metal compiler decide which shader functions to inline: MoltenVK marks
+every one always_inline, so a shader that calls helpers hundreds of times grows until its library takes
+twice as long to build (37.5 s instead of 15.2 s for an 839,311 word shader on an M5 Pro). It changes the
+source of every shader with functions, so Metal's shader cache starts empty once."""
 import argparse
 import struct
 import subprocess
@@ -18,6 +23,8 @@ from pathlib import Path
 SYMBOL = "__ZN9MVKDevice27encodeGPUAddressableBuffersER20MVKUseResourceHelper22MVKResourceUsageStages"
 PROLOGUE = bytes.fromhex("554889e5")
 RETURN = b"\xc3"
+FORCED_INLINE = b"static inline __attribute__((always_inline))\0"
+HINTED_INLINE = b"static inline".ljust(len(FORCED_INLINE) - 1) + b"\0"
 FAT_MAGIC = 0xCAFEBABE
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_X86_64 = 0x01000007
@@ -82,14 +89,31 @@ def apply(library, check=False, address=None):
     return "applied"
 
 
+def allow_calls(library, check=False):
+    """Returns "applied", "already applied" or "skipped: <reason>"."""
+    library = Path(library)
+    data = library.read_bytes()
+    if FORCED_INLINE not in data:
+        return "already applied" if HINTED_INLINE in data else "skipped: the forced inlining marker was not found"
+    if check:
+        return "applied"
+    library.write_bytes(data.replace(FORCED_INLINE, HINTED_INLINE))
+    subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True, capture_output=True)
+    return "applied"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("library", type=Path)
     parser.add_argument("--check", action="store_true", help="report what would be done without writing")
+    parser.add_argument("--no-forced-inlining", action="store_true", help="let the Metal compiler choose which shader functions to inline")
     arguments = parser.parse_args()
-    state = apply(arguments.library, arguments.check)
-    print(f"{arguments.library.name}: {state}")
-    return 1 if state.startswith("skipped") else 0
+    states = [apply(arguments.library, arguments.check)]
+    if arguments.no_forced_inlining:
+        states.append(allow_calls(arguments.library, arguments.check))
+    for state in states:
+        print(f"{arguments.library.name}: {state}")
+    return 1 if any(state.startswith("skipped") for state in states) else 0
 
 
 if __name__ == "__main__":
