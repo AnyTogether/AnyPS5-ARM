@@ -1454,6 +1454,14 @@ std::vector<std::uint64_t> PagesOf(std::span<const std::pair<std::uint64_t, std:
     return pages;
 }
 
+bool ReadTrapped(std::uint64_t address, std::size_t bytes) {
+    bool trapped = false;
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+    GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(static_cast<std::uintptr_t>(address), bytes, +[](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &trapped);
+#endif
+    return trapped;
+}
+
 std::vector<std::uint8_t> TrappedPages(std::span<const std::uint64_t> pages) {
     std::vector<std::uint8_t> trapped(pages.size(), 0);
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
@@ -4828,17 +4836,28 @@ void Write(std::uint64_t address, std::span<const std::byte> source, std::size_t
     if (source.empty()) return;
     // A store, as in WriteChanged.
     const ReadSiteScope site(ReadSite::Store);
-    FlushGpuWrites(address, source.size());
+    constexpr std::uint64_t trapGranule = 16384;
+    constexpr int trapFlushes = 20000;
+    const auto pageBegin = address & ~(trapGranule - 1u);
+    const auto pageBytes = static_cast<std::size_t>(((address + source.size() + trapGranule - 1u) & ~(trapGranule - 1u)) - pageBegin);
     const TimedAccess timed(CounterWrite, source.size());
     CountWriteCaller(__builtin_return_address(0));
     auto* destination = reinterpret_cast<void*>(address);
-    // Stamped like a GPU write: a collect memoized for this packet would not see the page fault.
-    // Every size goes through copyOwnBytes, which opens a watched page for the host store (Rosetta).
-    StoreOwnBytes(address, source.size(), [&](std::span<std::byte> image) {
-        CheckRange(destination, source.size(), alignment, true);
-        copyOwnBytes(address, source);
-        if (!image.empty()) std::memcpy(image.data(), source.data(), source.size());
-    });
+    bool trapped = true;
+    for (int flushes = 0; trapped; ++flushes) {
+        if (flushes != 0) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        FlushGpuWrites(pageBegin, pageBytes);
+        trapped = false;
+        StoreOwnBytes(address, source.size(), [&](std::span<std::byte> image) {
+            if (flushes < trapFlushes && ReadTrapped(pageBegin, pageBytes)) {
+                trapped = true;
+                return;
+            }
+            CheckRange(destination, source.size(), alignment, true);
+            copyOwnBytes(address, source);
+            if (!image.empty()) std::memcpy(image.data(), source.data(), source.size());
+        });
+    }
 }
 
 }

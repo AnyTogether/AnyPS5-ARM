@@ -2164,7 +2164,17 @@ void CheckTrappedPageAccess() {
     Require(Accessible(memory, bytes, false), "a page under a read trap is reported as unreadable guest memory");
     Require(Accessible(memory, bytes, true), "a page under a read trap is reported as read-only guest memory");
     Require(TrappedBytes(base, bytes) == bytes, "the access check took the read trap off");
-    GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(base, bytes);
+    std::thread release([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(base, bytes);
+    });
+    const std::uint32_t value = 0x5a5a5a5au;
+    Write(base + 0x100u, std::as_bytes(std::span(&value, 1)), alignof(std::uint32_t));
+    release.join();
+    std::uint32_t stored = 0;
+    std::memcpy(&stored, static_cast<const std::byte*>(memory) + 0x100u, sizeof(stored));
+    Require(stored == value, "a driver store into a trapped page was lost");
+    Require(static_cast<const std::uint8_t*>(memory)[0] == 0x11, "a driver store into a trapped page resolved the trap under the tracker lock");
 }
 #endif
 
