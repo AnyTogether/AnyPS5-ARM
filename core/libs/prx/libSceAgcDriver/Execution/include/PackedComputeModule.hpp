@@ -3,6 +3,8 @@
 
 #include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvPhiPacking.hpp"
+#include "SpirvBackend/SpirvValueSpilling.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <span>
@@ -12,6 +14,8 @@ namespace AgcDriver {
 
 class PackedComputeModule {
 public:
+    static constexpr std::size_t SpilledLiveValues = 192u;
+
     PackedComputeModule(std::span<const std::uint32_t> original, bool moltenVk) : original(original) {
         if (moltenVk && original.size() >= ShaderRecompiler::PipelineSpecialization::LargeModuleWords) packed = ShaderRecompiler::PackScalarPhis(original);
     }
@@ -20,20 +24,27 @@ public:
 
     template<typename TCreatePipeline, typename TReplaceModule>
     void Build(const TCreatePipeline& createPipeline, const TReplaceModule& replaceModule) {
-        try {
-            createPipeline();
-            return;
-        } catch (const std::exception&) {
-            if (packed.empty()) throw;
+        for (;;) {
+            try {
+                createPipeline();
+                return;
+            } catch (const std::exception&) {
+                if (packed.empty()) throw;
+            }
+            if (spilled) {
+                packed.clear();
+            } else {
+                packed = ShaderRecompiler::SpillLongLivedValues(packed, SpilledLiveValues);
+                spilled = true;
+            }
+            replaceModule();
         }
-        packed.clear();
-        replaceModule();
-        createPipeline();
     }
 
 private:
     std::span<const std::uint32_t> original;
     std::vector<std::uint32_t> packed;
+    bool spilled = false;
 };
 
 }

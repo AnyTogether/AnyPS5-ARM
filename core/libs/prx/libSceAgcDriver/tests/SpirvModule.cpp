@@ -715,7 +715,11 @@ void testPackedModuleFallsBackToTheOriginal() {
     AgcDriver::PackedComputeModule refused(words, true);
     int builds = 0;
     refused.Build([&] { if (++builds == 1) throw std::runtime_error("refused"); }, [&] { replaced += same(refused.Words(), words) ? 1 : 0; });
-    check(builds == 2 && replaced == 1, "a refused packed module was not built again from the original");
+    check(builds == 2 && replaced == 0, "a refused packed module was not built again with fewer live values");
+    AgcDriver::PackedComputeModule refusedTwice(words, true);
+    builds = 0;
+    refusedTwice.Build([&] { if (++builds <= 2) throw std::runtime_error("refused"); }, [&] { replaced += same(refusedTwice.Words(), words) ? 1 : 0; });
+    check(builds == 3 && replaced == 1, "a module refused twice was not built again from the original");
     bool thrown = false;
     AgcDriver::PackedComputeModule original(words, false);
     builds = 0;
