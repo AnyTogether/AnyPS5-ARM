@@ -1,0 +1,5 @@
+# shader
+
+## change [One-lane vertex waves]
+
+- [One-lane vertex waves](../../../core/shader/recompiler/Recompiler.cpp) (recompiler) - on a device whose `subgroupSupportedStages` lacks the vertex stage, vertex and local programs run as one-lane waves: the lane id is 0, a ballot is the invocation's own bit, a shuffle or broadcast returns its own value, an elect is true and a subgroup reduction is the value itself. A `v_readlane_b32` whose lane a register holds throws unless it is the `s_ff1` of an EXEC and ballot mask that holds the invocation's bit where the read runs: the entry EXEC, or a mask a branch tested for zero on the way (a waterfall's back edge or a guard); a mask that may be empty gives lane 63 and throws. DPP, `ds_swizzle_b32`, `ds_bpermute_b32` and `v_permlane16_b32` throw where lane 0 reads another lane, by immediate for DPP and swizzle; permute addresses and permlane selects must be constant or `image_sample_*_cd`'s quad lane. A `v_permlanex16_b32` of an integer half-wave reduction scan returns the scan's identity.
