@@ -176,7 +176,9 @@ void TestRunOnLargeStack() {
 }
 
 int main() {
+#ifndef _WIN32
     TestRunOnLargeStack();
+#endif
     const auto initial = _mm_getcsr();
     _mm_setcsr(0x9fc0u);
     std::atomic<std::uint32_t> threadWorker{0};

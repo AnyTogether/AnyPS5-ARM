@@ -10,7 +10,7 @@
 #include <type_traits>
 #include <utility>
 
-#if !defined(_WIN32) || defined(__MINGW32__)
+#ifndef _WIN32
 #include <pthread.h>
 #endif
 
@@ -49,7 +49,7 @@ inline void RunLargeStackWork(LargeStackRun& run) {
     }
 }
 
-#if !defined(_WIN32) || defined(__MINGW32__)
+#ifndef _WIN32
 inline void* LargeStackEntry(void* argument) {
     RunLargeStackWork(*static_cast<LargeStackRun*>(argument));
     return nullptr;
@@ -58,7 +58,7 @@ inline void* LargeStackEntry(void* argument) {
 
 inline void RunOnLargeStack(std::size_t stackBytes, std::function<void()> work) {
     LargeStackRun run{std::move(work), nullptr};
-#if defined(_WIN32) && !defined(__MINGW32__)
+#ifdef _WIN32
     static_cast<void>(stackBytes);
     run.work();
     return;
