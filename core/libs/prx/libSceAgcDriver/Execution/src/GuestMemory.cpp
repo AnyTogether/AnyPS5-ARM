@@ -4846,7 +4846,11 @@ void Write(std::uint64_t address, std::span<const std::byte> source, std::size_t
     bool trapped = true;
     for (int flushes = 0; trapped; ++flushes) {
         if (flushes != 0) std::this_thread::sleep_for(std::chrono::microseconds(50));
-        FlushGpuWrites(pageBegin, pageBytes);
+        if (flushes == 0) {
+            FlushGpuWrites(address, source.size());
+        } else {
+            FlushGpuWrites(pageBegin, pageBytes);
+        }
         trapped = false;
         StoreOwnBytes(address, source.size(), [&](std::span<std::byte> image) {
             if (flushes < trapFlushes && ReadTrapped(pageBegin, pageBytes)) {
