@@ -5126,9 +5126,12 @@ bool ShaderResources::revalidateFull(std::span<const CompiledShader> shaders, Pr
                         ++textureIndex;
                     }
                 } else if (binding.kind == ShaderRecompiler::DescriptorKind::StorageImage) {
+                    std::uint32_t mipOffset = 0;
                     for (std::uint32_t element = 0; element < binding.count; ++element) {
                         const auto words = std::span<const std::uint32_t>(binding.guestDescriptor).subspan(static_cast<std::size_t>(element) * 8u, 8u);
+                        mipOffset = SameAsPreviousStorageElement(binding, element) ? mipOffset + 1u : 0u;
                         if (IsNullTextureResource(words)) continue;
+                        if (const auto decoded = DecodeTextureResource(words); decoded.dimension != TextureDimension::k2DMsaa && std::min(decoded.baseLevel + mipOffset, decoded.mipCount - 1u) >= HostMipLevels(decoded)) continue;
                         if (storageIndex >= storageTextures.size()) return miss("storage image past the build's", storageIndex, true);
                         if (partial) {
                             ++storageIndex;
@@ -6790,6 +6793,11 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
             continue;
         }
         const auto mip = std::min(resource.baseLevel + mipOffset, resource.mipCount - 1u);
+        if (mip >= HostMipLevels(resource)) {
+            item.imageAllocations.push_back(std::numeric_limits<std::size_t>::max());
+            --plannedStorageImages;
+            continue;
+        }
         Require(resource.minLod <= mip * 256u, "guest storage texture descriptor clamps its minimum LOD above the level it addresses, which is not implemented");
         const auto guestBytes = record != nullptr && record->decoded ? record->guestBytes : SurfaceGuestBytes(resource);
         CompletePendingCpuWrites(context, resource.baseAddress, static_cast<std::size_t>(guestBytes));

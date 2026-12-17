@@ -2,7 +2,9 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_GUESTTEXTURERESOURCE_HPP
 
 #include "Recompiler.hpp"
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -117,6 +119,14 @@ struct GuestTextureResource {
     std::uint32_t linearPitch = 0;
     std::uint64_t fmaskCmaskAddress = 0;
 };
+
+constexpr std::uint32_t FullMipChain(const GuestTextureResource& resource) {
+    return static_cast<std::uint32_t>(std::bit_width(std::max({resource.width, resource.height, resource.dimension == TextureDimension::k3D ? resource.depthOrLastArray + 1u : 1u})));
+}
+
+constexpr std::uint32_t HostMipLevels(const GuestTextureResource& resource) {
+    return std::min(resource.mipCount, FullMipChain(resource));
+}
 
 constexpr bool IsGcnMicroTiled(TextureTileMode mode) {
     return mode == TextureTileMode::kGcnThin1D || mode == TextureTileMode::kGcnDisplay1D || mode == TextureTileMode::kGcnThick1D;
