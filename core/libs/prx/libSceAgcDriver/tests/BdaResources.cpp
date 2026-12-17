@@ -3258,6 +3258,16 @@ bool sameFaultMemory(const VkDescriptorBufferInfo& left, const VkDescriptorBuffe
     return left.buffer == right.buffer && left.offset < right.offset + right.range && right.offset < left.offset + left.range;
 }
 
+void rejectedBuildFaultSlotTests(const Context& context) {
+    std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+    const BdaResources keep(context);
+    const auto before = BdaResources::FaultSlots(context.device);
+    const GuestBufferMemory unavailable(context);
+    reject([&] { const BdaResources rejected(context, unavailable); }, "guest GPU address ranges are not available");
+    const auto after = BdaResources::FaultSlots(context.device);
+    Require(after.held == before.held && after.slots == before.slots && after.chunks == before.chunks, "a build rejected after it took a fault slot kept the slot");
+}
+
 void faultSlotTests(const Context& shared, const BdaTestAccess& access) {
     const Context context = shared;
     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
@@ -5792,6 +5802,7 @@ void RunHostImportValidityTests(const Context& context, const BdaTestAccess& acc
 }
 
 void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
+    rejectedBuildFaultSlotTests(context);
     faultSlotTests(context, access);
     alignas(64) std::array<std::uint32_t, 16> guest{};
     guest[0] = 123;
