@@ -888,6 +888,33 @@ void UndecodableModuleIsNotExpanded() {
 
 }
 
+static void TeardownDuringReplay() {
+    constexpr std::uint32_t Programs = 48;
+    constexpr std::uint32_t Teardowns = 24;
+    Block compute(BlockBytes);
+    const auto words = AddressWords(compute);
+    {
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the device recording the replayed pipelines could not be opened");
+        device->WaitForPipelineJournalReplay();
+        for (std::uint32_t salt = 1; salt <= Programs; ++salt) {
+            const auto code = ComputeCode(salt);
+            device->Dispatch(CompileCompute(*device, code, words, 32), 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
+        }
+        device->WaitIdle();
+        AgcDriver::Graphics::FlushPipelineJournal();
+    }
+    const auto code = ComputeCode(Programs + 1u);
+    const auto before = Snapshot();
+    for (std::uint32_t teardown = 0; teardown < Teardowns; ++teardown) {
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the device destroyed during its replay could not be opened");
+        device->Dispatch(CompileCompute(*device, code, words, 32), 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
+    }
+    const auto after = Snapshot();
+    Require(after.journal.replayedCompute - before.journal.replayedCompute < static_cast<std::uint64_t>(Programs) * Teardowns, "every replay finished before its device was destroyed, so no teardown met a replay in progress");
+}
+
 int main(int argc, char** argv) {
     try {
         const auto directory = std::filesystem::temp_directory_path() / ("aps5-pipeline-journal-test-" + std::to_string(std::random_device{}()));
@@ -917,6 +944,11 @@ int main(int argc, char** argv) {
         if (argc >= 2 && std::string(argv[1]) == "--undecodable-module") {
             UndecodableModuleIsNotExpanded();
             std::puts("pipeline journal undecodable module passed");
+            return 0;
+        }
+        if (argc >= 2 && std::string(argv[1]) == "--teardown") {
+            TeardownDuringReplay();
+            std::puts("pipeline journal teardown during a replay passed");
             return 0;
         }
         JournalTests();
