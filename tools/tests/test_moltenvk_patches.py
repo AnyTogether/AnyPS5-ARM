@@ -63,6 +63,22 @@ class MoltenVkPatchTests(unittest.TestCase):
         with mock.patch.object(moltenvk_patches, "symbol_address", return_value=None):
             self.assertTrue(moltenvk_patches.apply(self.library).startswith("skipped"))
 
+    def test_forced_inlining_is_dropped_in_place(self):
+        original = b"a\0" + moltenvk_patches.FORCED_INLINE + b"b\0" + moltenvk_patches.FORCED_INLINE
+        self.library.write_bytes(original)
+        self.assertEqual(moltenvk_patches.allow_calls(self.library, check=True), "applied")
+        self.assertEqual(self.library.read_bytes(), original)
+        self.assertEqual(moltenvk_patches.allow_calls(self.library), "applied")
+        data = self.library.read_bytes()
+        self.assertEqual(len(data), len(original))
+        self.assertNotIn(b"always_inline", data)
+        self.assertEqual(data.count(b"static inline "), 2)
+        self.assertEqual(moltenvk_patches.allow_calls(self.library), "already applied")
+
+    def test_a_library_without_the_marker_is_reported(self):
+        self.library.write_bytes(b"static inline T spvFindLSB(T x)")
+        self.assertTrue(moltenvk_patches.allow_calls(self.library).startswith("skipped"))
+
 
 if __name__ == "__main__":
     unittest.main()
