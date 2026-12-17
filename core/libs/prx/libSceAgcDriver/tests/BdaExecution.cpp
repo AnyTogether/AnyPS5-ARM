@@ -1,6 +1,7 @@
 #include "BdaShader.hpp"
 #include "BdaAbi.hpp"
 #include "PipelineSpecialization.hpp"
+#include "SpirvBackend/SpirvValueSpilling.hpp"
 #include "IntermediateRepresentation/IrMetadata/ShaderStage.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -13,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -416,7 +418,139 @@ static void RunBdaAnchorTests(const Context& context) {
     compare(*continuing, {0xfff00}, mixed);
 }
 
+static std::vector<std::uint32_t> ManyLiveValuesShader(std::uint32_t count, std::uint32_t lanes, std::uint32_t iterations) {
+    enum : std::uint32_t { Void = 1, FunctionType, Uint, Float, Bool, Vector, InputPointer, InputVariable, Array, Block, BlockPointer, Output, ElementPointer, Zero, One, Iterations, Mask, Count, Main, Entry, Loop, Body, Left, Join, Continue, Exit, Loaded, Lane, Counter, More, Odd, IsOdd, Sum, Merged, NextCounter, Base, First };
+    std::vector<std::uint32_t> words{0x07230203u, 0x00010300u, 0u, 0u, 0u};
+    std::uint32_t bound = First;
+    const auto emit = [&](std::uint32_t opcode, std::initializer_list<std::uint32_t> operands) {
+        words.push_back(static_cast<std::uint32_t>((operands.size() + 1u) << 16u) | opcode);
+        words.insert(words.end(), operands);
+    };
+    const auto ids = [&] {
+        std::vector<std::uint32_t> result(count);
+        for (auto& id : result) id = bound++;
+        return result;
+    };
+    const auto constants = ids(), positions = ids(), products = ids(), starts = ids(), masked = ids(), floats = ids(), phis = ids(), mixed = ids(), nexts = ids(), integers = ids(), finals = ids(), totals = ids(), indices = ids(), pointers = ids();
+    emit(17, {1});
+    emit(14, {0, 1});
+    emit(15, {5, Main, 0x6e69616du, 0u, InputVariable});
+    emit(16, {Main, 17, lanes, 1, 1});
+    emit(71, {InputVariable, 11, 27});
+    emit(71, {Array, 6, 4});
+    emit(71, {Block, 2});
+    emit(72, {Block, 0, 35, 0});
+    emit(71, {Output, 34, 0});
+    emit(71, {Output, 33, 2});
+    emit(19, {Void});
+    emit(33, {FunctionType, Void});
+    emit(21, {Uint, 32, 0});
+    emit(22, {Float, 32});
+    emit(20, {Bool});
+    emit(23, {Vector, Uint, 3});
+    emit(32, {InputPointer, 1, Vector});
+    emit(59, {InputPointer, InputVariable, 1});
+    emit(29, {Array, Uint});
+    emit(30, {Block, Array});
+    emit(32, {BlockPointer, 12, Block});
+    emit(59, {BlockPointer, Output, 12});
+    emit(32, {ElementPointer, 12, Uint});
+    emit(43, {Uint, Zero, 0});
+    emit(43, {Uint, One, 1});
+    emit(43, {Uint, Iterations, iterations});
+    emit(43, {Uint, Mask, 255});
+    emit(43, {Uint, Count, count});
+    for (std::uint32_t k = 0; k < count; ++k) {
+        emit(43, {Uint, constants[k], k * 7919u + 3u});
+        emit(43, {Uint, positions[k], k});
+    }
+    emit(54, {Void, Main, 0, FunctionType});
+    emit(248, {Entry});
+    emit(61, {Vector, Loaded, InputVariable});
+    emit(81, {Uint, Lane, Loaded, 0});
+    emit(132, {Uint, Base, Lane, Count});
+    for (std::uint32_t k = 0; k < count; ++k) {
+        emit(132, {Uint, products[k], Lane, constants[k]});
+        emit(128, {Uint, starts[k], products[k], constants[k]});
+        emit(199, {Uint, masked[k], starts[k], Mask});
+        emit(112, {Float, floats[k], masked[k]});
+    }
+    emit(249, {Loop});
+    emit(248, {Loop});
+    emit(245, {Uint, Counter, Zero, Entry, NextCounter, Continue});
+    for (std::uint32_t k = 0; k < count; ++k) emit(245, {Uint, phis[k], starts[k], Entry, nexts[k], Continue});
+    emit(176, {Bool, More, Counter, Iterations});
+    emit(246, {Exit, Continue, 0});
+    emit(250, {More, Body, Exit});
+    emit(248, {Body});
+    emit(199, {Uint, Odd, phis[0], One});
+    emit(170, {Bool, IsOdd, Odd, One});
+    emit(247, {Join, 0});
+    emit(250, {IsOdd, Left, Join});
+    emit(248, {Left});
+    emit(128, {Uint, Sum, phis[0], phis[1]});
+    emit(249, {Join});
+    emit(248, {Join});
+    emit(245, {Uint, Merged, Sum, Left, phis[2], Body});
+    for (std::uint32_t k = 0; k < count; ++k) {
+        emit(128, {Uint, mixed[k], Merged, constants[k]});
+        emit(198, {Uint, nexts[k], phis[(k + 1u) % count], mixed[k]});
+    }
+    emit(249, {Continue});
+    emit(248, {Continue});
+    emit(128, {Uint, NextCounter, Counter, One});
+    emit(249, {Loop});
+    emit(248, {Exit});
+    for (std::uint32_t k = 0; k < count; ++k) {
+        emit(109, {Uint, integers[k], floats[k]});
+        emit(128, {Uint, finals[k], phis[k], starts[k]});
+        emit(128, {Uint, totals[k], finals[k], integers[k]});
+        emit(128, {Uint, indices[k], Base, positions[k]});
+        emit(65, {ElementPointer, pointers[k], Output, Zero, indices[k]});
+        emit(62, {pointers[k], totals[k]});
+    }
+    emit(253, {});
+    emit(56, {});
+    words[3] = bound;
+    return words;
+}
+
+static void RunValueSpillingTests(const Context& context) {
+    constexpr std::uint32_t count = 48u;
+    constexpr std::uint32_t lanes = 64u;
+    constexpr std::uint32_t iterations = 9u;
+    const auto original = ManyLiveValuesShader(count, lanes, iterations);
+    std::vector<std::uint32_t> expected;
+    for (std::uint32_t lane = 0; lane < lanes; ++lane) {
+        std::vector<std::uint32_t> starts(count);
+        for (std::uint32_t k = 0; k < count; ++k) starts[k] = lane * (k * 7919u + 3u) + k * 7919u + 3u;
+        auto values = starts;
+        for (std::uint32_t iteration = 0; iteration < iterations; ++iteration) {
+            const auto merged = (values[0] & 1u) != 0u ? values[0] + values[1] : values[2];
+            auto next = values;
+            for (std::uint32_t k = 0; k < count; ++k) next[k] = values[(k + 1u) % count] ^ (merged + k * 7919u + 3u);
+            values = next;
+        }
+        for (std::uint32_t k = 0; k < count; ++k) expected.push_back(values[k] + starts[k] + (starts[k] & 255u));
+    }
+    Buffer unused(context, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto run = [&](std::span<const std::uint32_t> words, const std::string& name) {
+        Buffer output(context, expected.size() * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::ranges::fill(output.Bytes(), std::byte{0xcd});
+        Pipeline pipeline(context, words, {&unused, &unused, &output});
+        pipeline.Run(1);
+        Require(std::memcmp(output.Bytes().data(), expected.data(), output.Bytes().size()) == 0, name + " returned wrong values");
+    };
+    run(original, "the shader with many live values");
+    for (const std::size_t limit : {64u, 16u, 1u, 0u}) {
+        const auto spilled = ShaderRecompiler::SpillLongLivedValues(original, limit);
+        Require(spilled != original, "no value was moved to memory at a limit of " + std::to_string(limit));
+        run(spilled, "the shader with at most " + std::to_string(limit) + " live values");
+    }
+}
+
 void RunBdaExecutionTests(const Context& context) {
+    RunValueSpillingTests(context);
     namespace Abi = ShaderRecompiler::BdaAbi;
     Buffer first(context, 3, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     Buffer second(context, 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
