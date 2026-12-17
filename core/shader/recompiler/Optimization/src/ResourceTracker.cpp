@@ -842,6 +842,14 @@ private:
         return left.shift == right.shift && EquivalentValue(m_program.Resources(), left.mask, right.mask) && EquivalentValue(m_program.Resources(), left.lane, right.lane);
     }
 
+    bool AdjustingSampler(const IrValue& handle) const {
+        return handle.Opcode() == IrOpcode::GetSamplerResource && !handle.Uses().empty() && std::ranges::all_of(handle.Uses(), [&](const IrValue* user) {
+            if (!ImageOpcodeInfoOf(user->Opcode()).needsSampler || user->ArgumentCount() < 2u || user->Argument(1)->Resolve() != &handle) return false;
+            const auto index = user->Flags<MemoryFlags>().index;
+            return index < m_program.Resources().memoryInfo.size() && (m_program.Resources().memoryInfo[index].imageSampleFlags & RdnaImageSampleFlagAdjust) != 0u;
+        });
+    }
+
     bool TryMakeTableColumn(IrValue& handle, bool sampler, bool r128, TableColumnPlan& plan, bool buffer = false) {
         const auto expected = buffer ? IrOpcode::GetBufferResource : sampler ? IrOpcode::GetSamplerResource : IrOpcode::GetImageResource;
         const std::uint32_t width = sampler || buffer ? 4u : 8u;
@@ -869,8 +877,9 @@ private:
         bool address = false;
         FirstLaneOffset baseLane;
         bool laneBase = false;
+        const bool adjusting = sampler && AdjustingSampler(handle);
         for (std::uint32_t dword = 0; dword < words; dword++) {
-            IrValue* read = ResolveInvariantPhi(m_program.Resources(), handle.Argument(dword));
+            IrValue* read = ResolveInvariantPhi(m_program.Resources(), adjusting && dword == 3u ? canonicalizeSampleAdjustDword3(handle.Argument(dword)) : handle.Argument(dword));
             if (read == nullptr) return false;
             std::uint32_t memoryIndex = 0;
             const MemoryInfo* memory = ScalarReadMemory(*read, memoryIndex);
@@ -2469,7 +2478,7 @@ private:
             return false;
         }
         DescriptorSource descriptor;
-        MakeSource(handle, 4u, true, false, descriptor);
+        MakeSource(handle, 4u, true, AdjustingSampler(handle), descriptor);
         std::uint32_t badDword = 0;
         return ValidateSource(descriptor, badDword);
     }
