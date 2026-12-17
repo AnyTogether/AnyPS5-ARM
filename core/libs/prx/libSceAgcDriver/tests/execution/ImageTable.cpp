@@ -932,7 +932,8 @@ void RunBorderSwizzleTests(AgcDriver::VulkanDevice& device) {
             Keys[0] = 1;
             Keys[1] = 0;
             const auto activeSampler = tableImage ? RunDirectCode(device, TableCode, PointClamp, floatImage) : RunDirectCode(device, TableSamplerCode, PointClamp, floatImage);
-            requireFault(activeSampler, "sampler table entry with a border needs dynamic texture numeric-class pairing", pair);
+            if (border == 0u) Require(!Faulted(activeSampler) && Group(activeSampler, 0) == Group(direct, 0), pair + ": a transparent-black border S# in the table must sample as the direct float-border pair:\n" + activeSampler.log);
+            else requireFault(activeSampler, "sampler table entry with an opaque or table border color needs dynamic texture numeric-class pairing", pair);
         }
         const auto inactiveExec = Run(device, TableCutCode, 1, Lanes, 64);
         Require(Holds(inactiveExec.samplerTable, sampler), name + ": the EXEC-clear border S# was not included in the snapshot");
