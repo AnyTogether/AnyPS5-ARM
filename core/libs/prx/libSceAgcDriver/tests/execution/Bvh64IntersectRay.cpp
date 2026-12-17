@@ -32,6 +32,7 @@ constexpr std::uint32_t Record = 16;
 constexpr std::uint32_t Forms = 4;
 constexpr std::size_t BlockBytes = 65536;
 constexpr std::uint64_t NodeBytes = 64;
+constexpr std::size_t SplitBaseBytes = 4u * NodeBytes;
 constexpr std::uint32_t LastNode = 6;
 constexpr std::uint32_t Invalid = 0xffffffffu;
 constexpr std::uint32_t BoxSort = 0x80000000u;
@@ -144,42 +145,47 @@ std::uint32_t Half(float value) {
 
 class GuestBlock {
 public:
-    GuestBlock() {
+    explicit GuestBlock(bool split = false) : bytes(split ? BlockBytes * 2u : BlockBytes), base(split ? BlockBytes - SplitBaseBytes : 0u), shift(split ? 1u : 0u) {
         constexpr std::uintptr_t hint = std::uintptr_t{1} << 40u;
 #ifdef _WIN32
         for (std::uintptr_t attempt = 0; block == nullptr && attempt < 16u; ++attempt) {
-            block = static_cast<std::uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(hint + (attempt << 32u)), BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            block = static_cast<std::uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(hint + (attempt << 32u)), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
         }
-        if (block == nullptr) block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (block == nullptr) block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
 #else
-        void* mapped = mmap(reinterpret_cast<void*>(hint), BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void* mapped = mmap(reinterpret_cast<void*>(hint), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         block = mapped == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(mapped);
 #endif
         Require(block != nullptr, "bvh64 intersect ray: cannot allocate the guest block");
-        std::memset(block, 0, BlockBytes);
-        GuestAllocations::Mutation().Add(block, BlockBytes, true, false, true);
+        std::memset(block, 0, bytes);
+        for (std::size_t offset = 0; offset < bytes; offset += BlockBytes) GuestAllocations::Mutation().Add(block + offset, BlockBytes, true, offset != 0, true, offset != 0);
     }
 
     ~GuestBlock() {
-        GuestAllocations::Mutation().Remove(block);
+        for (std::size_t offset = 0; offset < bytes; offset += BlockBytes) GuestAllocations::Mutation().Remove(block + offset);
 #ifdef _WIN32
         VirtualFree(block, 0, MEM_RELEASE);
 #else
-        munmap(block, BlockBytes);
+        munmap(block, bytes);
 #endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
     GuestBlock& operator=(const GuestBlock&) = delete;
 
-    std::uint64_t Address() const { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(block)); }
+    std::uint64_t Address() const { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(block + base)); }
+
+    std::uint32_t Shift() const { return shift; }
 
     void Write(std::uint32_t node, std::uint32_t dword, std::uint32_t value) {
-        std::memcpy(block + node * NodeBytes + dword * 4u, &value, sizeof(value));
+        std::memcpy(block + base + (node + shift) * NodeBytes + dword * 4u, &value, sizeof(value));
     }
 
 private:
     std::uint8_t* block = nullptr;
+    std::size_t bytes;
+    std::size_t base;
+    std::uint32_t shift;
 };
 
 void WriteBox32(GuestBlock& guest, std::uint32_t node, const std::array<std::uint32_t, 4>& children) {
@@ -212,13 +218,14 @@ void FillNodes(GuestBlock& guest) {
     WriteTriangles(guest, 7u);
 }
 
-void FillInput(std::uint64_t nodeBias) {
+void FillInput(std::uint64_t nodeBias, std::uint32_t shift) {
     for (std::uint32_t tid = 0; tid < Threads; ++tid) {
         const auto& test = Cases[tid % Cases.size()];
         const auto& ray = test.ray;
-        const std::uint64_t node64 = nodeBias + test.node;
+        const auto node = test.node + (shift << 3u);
+        const std::uint64_t node64 = nodeBias + node;
         auto* words = &Input[tid * Record];
-        words[0] = test.node;
+        words[0] = node;
         words[1] = static_cast<std::uint32_t>(node64);
         words[2] = static_cast<std::uint32_t>(node64 >> 32u);
         words[3] = Bits(ray.extent);
@@ -244,13 +251,14 @@ std::array<std::uint32_t, 4> BvhDescriptor(std::uint64_t base, std::uint64_t las
 
 void Run(AgcDriver::VulkanDevice& device, const GuestBlock& guest, bool addressInPointer, bool barycentric) {
     const auto address = guest.Address();
-    FillInput(addressInPointer ? address >> 3u : 0u);
+    FillInput(addressInPointer ? address >> 3u : 0u, guest.Shift());
+    const auto lastNode = LastNode + guest.Shift();
     Output.fill(0xdeadbeefu);
     std::vector<std::uint32_t> userData(16, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
     const auto output = BufferDescriptor(Output.data(), static_cast<std::uint32_t>(Output.size() * 4u));
-    const auto narrow = BvhDescriptor(address, LastNode, barycentric);
-    const auto wide = addressInPointer ? BvhDescriptor(0u, address / NodeBytes + LastNode, barycentric) : narrow;
+    const auto narrow = BvhDescriptor(address, lastNode, barycentric);
+    const auto wide = addressInPointer ? BvhDescriptor(0u, address / NodeBytes + lastNode, barycentric) : narrow;
     std::copy(input.begin(), input.end(), userData.begin());
     std::copy(output.begin(), output.end(), userData.begin() + 4);
     std::copy(narrow.begin(), narrow.end(), userData.begin() + 8);
@@ -294,13 +302,15 @@ int main() {
         }
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        GuestBlock guest;
-        Require((guest.Address() >> 35u) != 0u, "bvh64 intersect ray: the guest block is not above 32 GiB, the node pointer would fit 32 bits");
-        FillNodes(guest);
-        for (const bool barycentric : {false, true}) {
-            for (const bool addressInPointer : {true, false}) {
-                Run(*device, guest, addressInPointer, barycentric);
-                Check(addressInPointer, barycentric);
+        for (const bool split : {false, true}) {
+            GuestBlock guest(split);
+            Require((guest.Address() >> 35u) != 0u, "bvh64 intersect ray: the guest block is not above 32 GiB, the node pointer would fit 32 bits");
+            FillNodes(guest);
+            for (const bool barycentric : {false, true}) {
+                for (const bool addressInPointer : {true, false}) {
+                    Run(*device, guest, addressInPointer, barycentric);
+                    Check(addressInPointer, barycentric);
+                }
             }
         }
         std::puts("bvh64 intersect ray tests passed");
