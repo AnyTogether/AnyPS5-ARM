@@ -188,7 +188,7 @@ private:
     std::uint64_t submitFlipWork(std::uint32_t queue);
     void waitFlipWork(std::uint64_t workSerial);
     void reserveOutputs(Submission& submission);
-    void executeRewindTail(const Submission& stalled);
+    [[nodiscard]] Submission rewindTail(const Submission& stalled);
     void enqueue(Submission submission);
     void noteHeldAtSubmit(Submission& submission, std::size_t cursor);
     static void forgetUnfinishedWrites(QueueWorker& worker, const Submission& submission);
@@ -456,7 +456,9 @@ private:
     static void timed(double WorkerProfile::*bucket, TWork&& work);
     FrameTiming* frameTiming();
     FrameTiming* includeTimingSubmission(const Submission& submission, bool firstSegment);
+    struct FlipHold;
     void execute(Submission& submission);
+    [[nodiscard]] bool executeSegment(Submission& submission, FlipHold& flipHold);
     void deliverGuestEopInterrupt(std::uint32_t queue, std::uint32_t context);
     static std::optional<std::uint32_t> releaseInterrupt(std::span<const std::uint32_t> packet, std::uint32_t opcode, bool carriesFlip);
     void markCompleted(std::uint64_t serial);
