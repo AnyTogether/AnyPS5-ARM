@@ -1053,13 +1053,9 @@ bool GuestAllocationsUnmapObservedForTest_nid_postfix() {
     return unmapObserver.load(std::memory_order_acquire) != nullptr;
 }
 
-Lease GuestAllocationsAcquire_nid_postfix() {
-    static const bool locked = std::getenv("APS5_LOCKED_LEASES") != nullptr;
-    if (!locked) {
-        if (auto shared = heldReadableLease()) return Lease(std::move(shared));
-    }
-    std::lock_guard lock(registry().mutex);
-    if (auto shared = heldReadableLease()) return Lease(std::move(shared));
+namespace {
+
+Lease buildReadableLease() {
     auto ranges = std::make_shared<Lease::Ranges>();
     ranges->reserve(registry().ranges.size());
     for (const auto& [address, range] : registry().ranges) {
@@ -1069,6 +1065,18 @@ Lease GuestAllocationsAcquire_nid_postfix() {
     return Lease(std::move(ranges));
 }
 
+}
+
+Lease GuestAllocationsAcquire_nid_postfix() {
+    static const bool locked = std::getenv("APS5_LOCKED_LEASES") != nullptr;
+    if (!locked) {
+        if (auto shared = heldReadableLease()) return Lease(std::move(shared));
+    }
+    std::lock_guard lock(registry().mutex);
+    if (auto shared = heldReadableLease()) return Lease(std::move(shared));
+    return buildReadableLease();
+}
+
 bool GuestAllocationsTryAcquire_nid_postfix(Lease& lease) {
     std::unique_lock lock(registry().mutex, std::try_to_lock);
     if (!lock.owns_lock()) return false;
@@ -1076,12 +1084,7 @@ bool GuestAllocationsTryAcquire_nid_postfix(Lease& lease) {
         lease = Lease(std::move(shared));
         return true;
     }
-    auto ranges = std::make_shared<Lease::Ranges>();
-    for (const auto& [address, range] : registry().ranges) {
-        if (range->readable && range->bytes != 0) ranges->push_back(range);
-    }
-    if (registry().retiring.empty()) setReadableLease(ranges);
-    lease = Lease(std::move(ranges));
+    lease = buildReadableLease();
     return true;
 }
 
