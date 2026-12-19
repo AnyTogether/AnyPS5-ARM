@@ -3258,7 +3258,8 @@ bool sameFaultMemory(const VkDescriptorBufferInfo& left, const VkDescriptorBuffe
     return left.buffer == right.buffer && left.offset < right.offset + right.range && right.offset < left.offset + left.range;
 }
 
-void rejectedBuildFaultSlotTests(const Context& context) {
+void rejectedBuildFaultSlotTests(const Context& shared) {
+    const Context context = shared;
     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
     const BdaResources keep(context);
     const auto before = BdaResources::FaultSlots(context.device);
