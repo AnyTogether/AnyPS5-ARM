@@ -322,7 +322,9 @@ std::uint32_t BdaResources::StorePageSlots() {
     return slots;
 }
 
-BdaResources::BdaResources(const Context& context, const GuestBufferMemory& memory, bool reportOnly) : reportOnly(reportOnly) {
+BdaResources::BdaResources(bool reportOnly) : reportOnly(reportOnly) {}
+
+BdaResources::BdaResources(const Context& context, const GuestBufferMemory& memory, bool reportOnly) : BdaResources(reportOnly) {
     namespace Abi = ShaderRecompiler::BdaAbi;
     static_assert(std::endian::native == std::endian::little);
     Require(Abi::FaultBufferBytes <= context.limits.maxStorageBufferRange, "BDA fault buffer exceeds storage buffer range limit");

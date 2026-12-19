@@ -80,6 +80,7 @@ public:
     static TableCacheStats TableCacheCounters();
 
 private:
+    explicit BdaResources(bool reportOnly);
     // The page table is read-only to the shader, so consecutive builds mapping the same ranges to the
     // same device addresses share one buffer while one of them is alive (see the table cache in
     // BdaResources.cpp, which refers to it weakly).
