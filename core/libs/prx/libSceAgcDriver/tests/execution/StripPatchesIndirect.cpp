@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
@@ -26,9 +27,9 @@ constexpr std::byte Kept{0x40};
 
 alignas(256) constexpr std::array<std::uint32_t, 16> VertexCode{
     0x7e000d05u, 0x080200ffu, 0x40400000u, 0x10020300u, 0x060202f3u, 0x060400f3u, 0x10040500u, 0x060404f3u,
-    0x7e060208u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+    0x7e060208u, 0x7e0802f2u, 0xf80008cfu, 0x04030201u, 0xf800020fu, 0x04030201u, 0xbf810000u, 0xbf810000u,
 };
-alignas(256) constexpr std::array<std::uint32_t, 8> PixelCode{0x7e000200u, 0x7e020280u, 0xf800180fu, 0x00010100u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u};
+alignas(256) constexpr std::array<std::uint32_t, 7> PixelCode{0xc8120002u, 0xc8160102u, 0xc81a0202u, 0xc81e0302u, 0xf800180fu, 0x07060504u, 0xbf810000u};
 alignas(256) std::array<std::byte, 1024> DirectMemory{};
 alignas(256) std::array<std::byte, 1024> IndirectMemory{};
 alignas(256) std::array<std::byte, 1024> EmptyMemory{};
@@ -70,11 +71,11 @@ std::vector<std::uint32_t> DrawStrips() {
     const auto records = reinterpret_cast<std::uintptr_t>(Records);
     const std::vector<std::pair<std::uint32_t, std::uint32_t>> context{
         {0x2d5, 0x2000},
-        {0x1b6, 0}, {0x207, 0}, {0x200, 0}, {0x203, 0x800},
+        {0x1b6, 1}, {0x1b3, 2}, {0x1b4, 2}, {0x191, 0x400}, {0x207, 0}, {0x200, 0}, {0x203, 0},
         {0x2dc, 0xaa00}, {0x2f8, 0}, {0x292, 2}, {0x293, 0},
         {0x80, 0}, {0x8d, 0}, {0x83, 0xffff}, {0x8c, 0xa},
-        {0x2f9, 0x2d}, {0x313, 0x6001}, {0x30e, 0xffffffff}, {0x30f, 0xffffffff},
-        {0x206, 0x43f}, {0x204, 0x80000}, {0x205, 0x240},
+        {0x2f9, 0x2d}, {0x313, 0x6000}, {0x30e, 0xffffffff}, {0x30f, 0xffffffff},
+        {0x206, 0x43f}, {0x204, 0x80000}, {0x205, 0x80240},
         {0x8e, 0xf}, {0x8f, 0xf}, {0x202, 0xcc0010},
         {0x1c4, 0}, {0x1c5, 9}, {0x1c3, 4}, {0x31c, 0x28028},
         {0x31b, 0}, {0x31d, 0}, {0x3b0, (63u << 14u) | 3u},
@@ -91,7 +92,7 @@ std::vector<std::uint32_t> DrawStrips() {
     };
     const std::vector<std::pair<std::uint32_t, std::uint32_t>> shader{
         {0xc8, static_cast<std::uint32_t>(vertex >> 8u)}, {0xc9, static_cast<std::uint32_t>(vertex >> 40u)}, {0x8b, 1u << 1u},
-        {0x008, static_cast<std::uint32_t>(pixel >> 8u)}, {0x009, static_cast<std::uint32_t>(pixel >> 40u)}, {0x00b, 1u << 1u}, {0x00c, std::bit_cast<std::uint32_t>(1.0f)},
+        {0x008, static_cast<std::uint32_t>(pixel >> 8u)}, {0x009, static_cast<std::uint32_t>(pixel >> 40u)}, {0x00b, 0},
     };
     std::vector<std::uint32_t> commands;
     Append(commands, 0x79, {0x242, 6});
@@ -175,14 +176,17 @@ int main() {
     try {
 #ifdef _WIN32
         _putenv_s("APS5_PROFILE_DRAW", "1");
+        _putenv_s("APS5_NO_PROVOKING_VERTEX_LAST", "1");
 #else
         setenv("APS5_PROFILE_DRAW", "1", 1);
+        setenv("APS5_NO_PROVOKING_VERTEX_LAST", "1", 1);
 #endif
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-            if (device->ConservativeRasterization() || !device->Target().tessellation) {
-                std::puts("skipped, the device rasterizes conservatively itself or lacks tessellationShader");
+            Require(!device->ProvokingVertexLast(), "APS5_NO_PROVOKING_VERTEX_LAST left the last provoking vertex mode on");
+            if (!AgcDriver::Graphics::BarycentricPatchStages(device->Target())) {
+                std::puts("skipped, the device lacks tessellationShader or geometryShader");
                 return VulkanTestSkipped;
             }
         }
