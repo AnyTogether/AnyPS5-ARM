@@ -1311,6 +1311,7 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
         recordLabelsForPacket(localDevice.get(), submission.queue);
         phaseTiming.Phase(DrawRowLabels);
     };
+    if (drawParameters.indirect && !indirectCpu && Graphics::StripPatches(graphics, stages)) indirectCpu = Graphics::IndirectDrawPath::StripPatches;
     if (drawParameters.indirect && indirectCpu) {
 
         const auto indirect = *drawParameters.indirect;
