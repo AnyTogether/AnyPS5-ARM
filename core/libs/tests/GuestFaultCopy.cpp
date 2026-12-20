@@ -55,11 +55,16 @@ static void DisableCoreDumps() {
     setrlimit(RLIMIT_CORE, &limit);
 }
 
-static void RequireExit(pid_t child, int code) {
+static void RequireExitAt(pid_t child, int code, int line) {
     int status = 0;
-    Require(waitpid(child, &status, 0) == child);
-    Require(WIFEXITED(status) && WEXITSTATUS(status) == code);
+    Check(waitpid(child, &status, 0) == child, line);
+    if (WIFEXITED(status) && WEXITSTATUS(status) == code) return;
+    if (WIFEXITED(status)) std::fprintf(stderr, "the child started at line %d exited with %d, not %d\n", line, WEXITSTATUS(status), code);
+    else if (WIFSIGNALED(status)) std::fprintf(stderr, "the child started at line %d ended by signal %d, not exit %d\n", line, WTERMSIG(status), code);
+    else std::fprintf(stderr, "the child started at line %d ended with status %d, not exit %d\n", line, status, code);
+    std::abort();
 }
+#define RequireExit(child, code) RequireExitAt((child), (code), __LINE__)
 
 static void RequireEarlierHandlerKeepsOtherFaults() {
     const pid_t child = fork();
