@@ -55,13 +55,15 @@ static void DisableCoreDumps() {
     setrlimit(RLIMIT_CORE, &limit);
 }
 
+static int g_case = -1;
+
 static void RequireExitAt(pid_t child, int code, int line) {
     int status = 0;
     Check(waitpid(child, &status, 0) == child, line);
     if (WIFEXITED(status) && WEXITSTATUS(status) == code) return;
-    if (WIFEXITED(status)) std::fprintf(stderr, "the child started at line %d exited with %d, not %d\n", line, WEXITSTATUS(status), code);
-    else if (WIFSIGNALED(status)) std::fprintf(stderr, "the child started at line %d ended by signal %d, not exit %d\n", line, WTERMSIG(status), code);
-    else std::fprintf(stderr, "the child started at line %d ended with status %d, not exit %d\n", line, status, code);
+    if (WIFEXITED(status)) std::fprintf(stderr, "the child started at line %d (case %d) exited with %d, not %d\n", line, g_case, WEXITSTATUS(status), code);
+    else if (WIFSIGNALED(status)) std::fprintf(stderr, "the child started at line %d (case %d) ended by signal %d, not exit %d\n", line, g_case, WTERMSIG(status), code);
+    else std::fprintf(stderr, "the child started at line %d (case %d) ended with status %d, not exit %d\n", line, g_case, status, code);
     std::abort();
 }
 #define RequireExit(child, code) RequireExitAt((child), (code), __LINE__)
@@ -174,6 +176,7 @@ static void IgnoredSegvHandler(int) {}
 
 static void RequireGuestRegistrationKeepsCopyFaults() {
     for (const int mode : {0, 1, 2, 3, 4, 5}) {
+        g_case = mode;
         const pid_t child = fork();
         Require(child >= 0);
         if (child == 0) {
@@ -194,6 +197,7 @@ static void RequireGuestRegistrationKeepsCopyFaults() {
         }
         RequireExit(child, 0);
     }
+    g_case = -1;
 }
 
 static void RequireBusChainAfterGuestRegistration() {

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,7 +28,12 @@
 #include <unistd.h>
 #endif
 
-static void Require(bool value) { if (!value) std::abort(); }
+static void RequireAt(bool value, int line) {
+    if (value) return;
+    std::fprintf(stderr, "audio out2 port buffers check failed at line %d\n", line);
+    std::abort();
+}
+#define Require(value) RequireAt((value), __LINE__)
 
 static void SetEnvironment(const char* name, const std::string& value) {
 #ifdef _WIN32
