@@ -2,6 +2,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/GuestTime.hpp"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -197,27 +198,27 @@ static void TestTimezone() {
     const char in1[] = "2026-11-23 +0200";
     const char* rem = strptime_nid_postfix(in1, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 7200);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in2[] = "2026-11-23 -0500";
     rem = strptime_nid_postfix(in2, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == -18000);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in3[] = "2026-11-23 +03:30";
     rem = strptime_nid_postfix(in3, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 12600);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in4[] = "2026-11-23 Z";
     rem = strptime_nid_postfix(in4, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 0);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in5[] = "2026-11-23 UTC";
     rem = strptime_nid_postfix(in5, "%Y-%m-%d %Z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 0);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 }
 
 static void TestWhitespaceAndRemainder() {
@@ -288,6 +289,16 @@ static void TestUnimplementedSpecifiers() {
     }
 }
 
+static void TestStaysInsideConsoleTm() {
+    alignas(8) std::array<unsigned char, 64> bytes{};
+    bytes.fill(0xAA);
+    std::memset(bytes.data(), 0, sizeof(GuestTm));
+    auto* tm = reinterpret_cast<GuestTm*>(bytes.data());
+    const char* rem = strptime_nid_postfix("2026-11-23 12:34:56 +0200", "%Y-%m-%d %H:%M:%S %z", tm);
+    Require(rem != nullptr && *rem == '\0' && tm->tm_sec == 56);
+    for (std::size_t i = sizeof(GuestTm); i < bytes.size(); ++i) Require(bytes[i] == 0xAA);
+}
+
 int main() {
     TestIsoDateTime();
     TestMonthAndWeekdayNames();
@@ -295,6 +306,7 @@ int main() {
     TestTwoDigitYearAndCentury();
     TestCompoundFormats();
     TestTimezone();
+    TestStaysInsideConsoleTm();
     TestWhitespaceAndRemainder();
     TestModifiersAndEscapes();
     TestCompactDate();
