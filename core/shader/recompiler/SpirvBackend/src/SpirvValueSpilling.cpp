@@ -89,6 +89,7 @@ bool IsMerge(spv::Op opcode) {
 
 std::vector<std::uint32_t> SpillLongLivedValues(std::span<const std::uint32_t> words, std::size_t maximumLive) {
     const auto instructions = Split(words);
+    const auto extInstImports = ExtInstImportsOf(words.subspan(HeaderWords));
     std::unordered_map<std::uint32_t, std::uint32_t> pointers;
     std::unordered_set<std::uint32_t> types;
     std::unordered_set<std::uint32_t> wideIntegers;
@@ -156,7 +157,7 @@ std::vector<std::uint32_t> SpillLongLivedValues(std::span<const std::uint32_t> w
             for (std::size_t operand = 3u; operand + 1u < instruction.size(); operand += 2u) extend(instruction[operand], ends.at(instruction[operand + 1u]).last);
             continue;
         }
-        VisitIdOperands(instruction, switchLiteralWords(instruction), [&](std::size_t operand) { extend(instruction[operand], index); });
+        VisitIdOperands(instruction, switchLiteralWords(instruction), extInstImports, [&](std::size_t operand) { extend(instruction[operand], index); });
     }
     std::vector<Value> order;
     for (const auto& [id, value] : values) {
@@ -305,7 +306,7 @@ std::vector<std::uint32_t> SpillLongLivedValues(std::span<const std::uint32_t> w
         }
         const auto id = Result(instruction);
         std::unordered_map<std::uint32_t, std::uint32_t> loaded;
-        VisitIdOperands(instruction, switchLiteralWords(instruction), [&](std::size_t operand) {
+        VisitIdOperands(instruction, switchLiteralWords(instruction), extInstImports, [&](std::size_t operand) {
             const auto value = spilled.find(instruction[operand]);
             if (value == spilled.end() || value->first == id) return;
             const auto [replacement, added] = loaded.try_emplace(value->first, 0u);
