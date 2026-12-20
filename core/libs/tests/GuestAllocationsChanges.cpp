@@ -85,6 +85,24 @@ void Logged(const Region& region) {
     Require(Since(start, spans, current) && Covers(spans, region.At(0), region.At(0x10000)) && Covers(spans, region.At(0x20000), region.At(0x21000)), "older changes are not reported with newer ones");
 }
 
+bool Holds(const GuestAllocations::Lease& lease, std::uint64_t address) {
+    return std::any_of(lease.begin(), lease.end(), [&](const auto& range) { return address >= range->address && address < range->address + range->bytes; });
+}
+
+void GpuOnlyLease(const Region& region) {
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(region.base, 0x10000, false, false, true, true);
+    }
+    GuestAllocations::Lease tried;
+    Require(GuestAllocations::GuestAllocationsTryAcquire_nid_postfix(tried), "an uncontended registry refuses a lease");
+    Require(Holds(tried, region.At(0)), "a lease taken without waiting leaves out GPU-only memory");
+    Require(Holds(GuestAllocations::GuestAllocationsAcquire_nid_postfix(), region.At(0)), "the snapshot a lease taken without waiting published leaves out GPU-only memory");
+    tried.clear();
+    GuestAllocations::Mutation mutation;
+    mutation.Remove(region.base);
+}
+
 void Overflow(const Region& region) {
     Spans spans;
     std::uint64_t current = 0;
@@ -143,6 +161,7 @@ void Untracked() {
 int main() {
     const Region region;
     Logged(region);
+    GpuOnlyLease(region);
     Overflow(region);
     Retiring(region);
     Untracked();

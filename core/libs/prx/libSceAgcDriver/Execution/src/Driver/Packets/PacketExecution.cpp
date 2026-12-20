@@ -212,30 +212,42 @@ void Driver::timed(double WorkerProfile::*bucket, TWork&& work) {
     PerformanceCounters::AddPacketNanoseconds(bucket == &WorkerProfile::drawMs, nanoseconds);
 }
 
+struct Driver::FlipHold {
+    Driver& driver;
+    std::uint32_t queue;
+    bool held;
+    bool working;
+    std::shared_ptr<FlipWork> work;
+    void Release() {
+        if (!held) return;
+        held = false;
+        driver.releaseFlipHold();
+    }
+    void Finish() {
+        if (!working) return;
+        const auto workSerial = driver.submitFlipWork(queue, SubmitCause::EndOfSubmission);
+        working = false;
+        driver.finishFlipWork(work, workSerial);
+    }
+    ~FlipHold() {
+        Release();
+        if (working) driver.finishFlipWork(work, 0);
+    }
+};
+
 void Driver::execute(Submission& submission) {
+    FlipHold flipHold{*this, submission.queue, submission.holdsFlip, submission.holdsFlip, submission.flipWork};
+    if (!executeSegment(submission, flipHold)) return;
+    Submission segment = rewindTail(submission);
+    for (;;) {
+        FlipHold none{*this, segment.queue, segment.holdsFlip, segment.holdsFlip, segment.flipWork};
+        if (!executeSegment(segment, none)) return;
+        segment = rewindTail(segment);
+    }
+}
+
+bool Driver::executeSegment(Submission& submission, FlipHold& flipHold) {
     auto* submissionTiming = includeTimingSubmission(submission, true);
-    struct FlipHold {
-        Driver& driver;
-        std::uint32_t queue;
-        bool held;
-        bool working;
-        std::shared_ptr<FlipWork> work;
-        void Release() {
-            if (!held) return;
-            held = false;
-            driver.releaseFlipHold();
-        }
-        void Finish() {
-            if (!working) return;
-            const auto workSerial = driver.submitFlipWork(queue, SubmitCause::EndOfSubmission);
-            working = false;
-            driver.finishFlipWork(work, workSerial);
-        }
-        ~FlipHold() {
-            Release();
-            if (working) driver.finishFlipWork(work, 0);
-        }
-    } flipHold{*this, submission.queue, submission.holdsFlip, submission.holdsFlip, submission.flipWork};
     const bool pipelined = submission.queue == 0 && DrawPipeline::Depth() != 0;
     static const bool orderedWaits = std::getenv("APS5_PIPELINE_DRAIN_LABELS") == nullptr;
     DrawPipeline::Active() = pipelined;
@@ -276,7 +288,7 @@ void Driver::execute(Submission& submission) {
             ++costs.suspendsSkipped;
         }
         resetGraphics = true;
-        return;
+        return false;
     }
     QueueState* state = nullptr;
     {
@@ -787,7 +799,7 @@ void Driver::execute(Submission& submission) {
         if (submission.rewindTail == nullptr) {
             flipHold.working = false;
             deferCompletion(submission);
-            return;
+            return false;
         }
         if ((std::atomic_ref<std::uint32_t>(*const_cast<std::uint32_t*>(submission.rewindTail - 1)).load(std::memory_order_acquire) & 0x80000000u) != 0) {
             const bool holdsFlip = std::exchange(flipHold.working, false);
@@ -797,8 +809,7 @@ void Driver::execute(Submission& submission) {
                 wakeQueueZeroForCompletions();
             }, {});
             endTiming.Finish();
-            executeRewindTail(submission);
-            return;
+            return true;
         }
     }
     if (pipelined) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Submission, 0x100, "end");
@@ -807,7 +818,7 @@ void Driver::execute(Submission& submission) {
         if (!submitAtEnd && submission.rewindTail == nullptr && submission.queue == 0 && workerQueued() != nullptr && workerQueued()->load(std::memory_order_acquire) != 0) {
             ++costs.endSkipped;
             flipHold.Finish();
-            return;
+            return false;
         }
         ++costs.endSubmits;
         GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::End);
@@ -820,10 +831,9 @@ void Driver::execute(Submission& submission) {
     }
     flipHold.Finish();
     endTiming.Finish();
-    if (submission.rewindTail != nullptr) {
-        if (submission.progress) submitOpenWork(submission.progress, SubmitCause::OpenWork);
-        executeRewindTail(submission);
-    }
+    if (submission.rewindTail == nullptr) return false;
+    if (submission.progress) submitOpenWork(submission.progress, SubmitCause::OpenWork);
+    return true;
 }
 
 }

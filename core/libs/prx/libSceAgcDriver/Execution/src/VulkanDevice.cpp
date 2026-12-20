@@ -1522,13 +1522,16 @@ struct VulkanDevice::State {
         }
     }
 
+    void StopJournalReplay() {
+        if (journalReplay == nullptr) return;
+        journalReplay->Cancel();
+        journalReplay->Wait();
+        journalReplay.reset();
+        Graphics::ReportPipelineJournal();
+    }
+
     ~State() {
-        if (journalReplay != nullptr) {
-            journalReplay->Cancel();
-            journalReplay->Wait();
-            journalReplay.reset();
-            Graphics::ReportPipelineJournal();
-        }
+        StopJournalReplay();
         contextReady = false;
         if (deviceLostHook && Graphics::DeviceLostOwner() == this) {
             Graphics::SetDeviceLostHook({});
@@ -3462,6 +3465,7 @@ VulkanDevice::~VulkanDevice() {
         Graphics::MetadataFillHook() = nullptr;
         Graphics::MetadataFillOwner() = nullptr;
     }
+    if (state != nullptr) state->StopJournalReplay();
 }
 
 VkPipelineCreateFlags VulkanDevice::computePipelineFlags() const {
