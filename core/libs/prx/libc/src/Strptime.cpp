@@ -421,9 +421,8 @@ const char* ParseInternal(const char* buf, const char* format, GuestTm& tm, Pars
             case 'z': {
                 if (*b == 'Z' || *b == 'z') {
                     ++b;
-                    tm.tm_gmtoff = 0;
                 } else if (*b == '+' || *b == '-') {
-                    const char sign = *b++;
+                    ++b;
                     int hours = 0;
                     if (!ParseDigits(b, 2, 2, 0, 23, hours)) return nullptr;
                     int mins = 0;
@@ -431,8 +430,6 @@ const char* ParseInternal(const char* buf, const char* format, GuestTm& tm, Pars
                     if (*b >= '0' && *b <= '9') {
                         if (!ParseDigits(b, 2, 2, 0, 59, mins)) return nullptr;
                     }
-                    const int totalSec = (hours * 3600 + mins * 60) * (sign == '-' ? -1 : 1);
-                    tm.tm_gmtoff = totalSec;
                 } else {
                     return nullptr;
                 }
@@ -442,10 +439,6 @@ const char* ParseInternal(const char* buf, const char* format, GuestTm& tm, Pars
                 const char* start = b;
                 while (std::isalpha(static_cast<unsigned char>(*b))) ++b;
                 if (b == start) return nullptr;
-                const std::string_view name(start, static_cast<std::size_t>(b - start));
-                if (name == "UTC" || name == "GMT") {
-                    tm.tm_gmtoff = 0;
-                }
                 break;
             }
             case 'U':
