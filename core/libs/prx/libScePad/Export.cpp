@@ -422,13 +422,13 @@ int APS5_VABI scePadOpenExt(int userId, int type, int index, const void* param) 
 int APS5_VABI scePadRead_nid_postfix(int handle, PadData* data, int num);
 
 int APS5_VABI scePadReadExt(std::int32_t handle, PadDataExtended* data, std::int32_t count) {
-	if (data == nullptr || count < 1 || count > 64) return PAD_ERROR_INVALID_ARG;
-	if (const int port = PortOf(handle); port >= 0 && g_openedExt[port]) return scePadRead_nid_postfix(handle, reinterpret_cast<PadData*>(data), count);
-	return KnownHandle(handle) || RemoteHandle(handle) ? PAD_ERROR_NOT_PERMITTED : PAD_ERROR_INVALID_HANDLE;
+    if (data == nullptr || count < 1 || count > 64) return PAD_ERROR_INVALID_ARG;
+    if (const int port = PortOf(handle); port >= 0 && g_openedExt[port]) return scePadRead_nid_postfix(handle, reinterpret_cast<PadData*>(data), count);
+    return KnownHandle(handle) || RemoteHandle(handle) ? PAD_ERROR_NOT_PERMITTED : PAD_ERROR_INVALID_HANDLE;
 }
 
 int APS5_VABI scePadGetFeatureReport(std::int32_t handle, std::uint8_t reportId, void* data, std::size_t size) {
-	return ReportStatus(handle, reportId, data, size);
+    return ReportStatus(handle, reportId, data, size);
 }
 
 int APS5_VABI scePadSetFeatureReport(std::int32_t handle, std::uint8_t reportId, const void* data, std::size_t size) {
@@ -436,7 +436,7 @@ int APS5_VABI scePadSetFeatureReport(std::int32_t handle, std::uint8_t reportId,
 }
 
 int APS5_VABI scePadOutputReport(std::int32_t handle, std::uint8_t reportId, const void* data, std::uint64_t size) {
-	return ReportStatus(handle, reportId, data, size);
+    return ReportStatus(handle, reportId, data, size);
 }
 
 int APS5_VABI scePadRead_nid_postfix(int handle, PadData* data, int num) {
