@@ -540,14 +540,15 @@ void RunSamplerParameterBoundsTests(const Fields& base) {
     badMin.minFilter = static_cast<VkFilter>(99);
     reject([&] { createSampler(context, badMin); }, "invalid min filter");
 
+    // The fork clamps such a bias when it creates a sampler of its own; a sampler table still refuses it.
     context.limits.maxSamplerLodBias = 14.0f;
     auto badLodHigh = valid;
     badLodHigh.lodBias = 14.5f;
-    reject([&] { createSampler(context, badLodHigh); }, "requests a LOD bias beyond the device limit");
+    reject([&] { Sampler::Validate(context, badLodHigh); }, "requests a LOD bias beyond the device limit");
 
     auto badLodLow = valid;
     badLodLow.lodBias = -14.5f;
-    reject([&] { createSampler(context, badLodLow); }, "requests a LOD bias beyond the device limit");
+    reject([&] { Sampler::Validate(context, badLodLow); }, "requests a LOD bias beyond the device limit");
 
     auto nanLod = valid;
     nanLod.lodBias = std::numeric_limits<float>::quiet_NaN();

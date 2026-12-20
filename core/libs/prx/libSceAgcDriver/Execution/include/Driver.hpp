@@ -40,7 +40,7 @@ struct WorkCounters {
 };
 
 struct DrawProfileTotals {
-    static constexpr std::size_t MaxPhases = 16;
+    static constexpr std::size_t MaxPhases = 24;
     bool enabled = false;
     std::uint64_t draws = 0;
     std::uint64_t drawPacketNanoseconds = 0;
