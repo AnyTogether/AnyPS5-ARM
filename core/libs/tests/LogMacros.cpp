@@ -61,6 +61,9 @@ std::vector<std::string> CaptureWrites(TAction action) {
     Require(stream != nullptr, "message stream");
     Require(std::setvbuf(stream, nullptr, _IONBF, 0) == 0, "unbuffered message stream");
     action(stream);
+#ifdef __APPLE__
+    Require(send(sockets[0], "", 0, 0) == 0, "message end");
+#endif
     std::fclose(stream);
 #ifdef _WIN32
     reader.join();

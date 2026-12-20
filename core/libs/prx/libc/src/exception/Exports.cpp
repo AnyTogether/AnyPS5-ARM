@@ -39,6 +39,20 @@ GCC_GLOBAL_ALIAS(_Unwind_DeleteException, _Unwind_DeleteException_nid_postfix);
 
 [[noreturn]] void APS5_VABI __cxa_call_unexpected_nid_postfix(void* exception) { __cxa_call_terminate_nid_postfix(exception); }
 
+#ifdef __APPLE__
+extern "C" {
+[[noreturn]] void NativeResume(_Unwind_Exception* exception) asm("__Unwind_Resume");
+[[noreturn]] void NativeResume(_Unwind_Exception* exception) {
+    if (LibcUnwind::HasCleanup(exception)) _Unwind_Resume_nid_postfix(exception);
+    using Resume = void (*)(_Unwind_Exception*);
+    const auto resume = reinterpret_cast<Resume>(dlsym(RTLD_NEXT, "_Unwind_Resume"));
+    if (!resume) std::abort();
+    resume(exception);
+    std::abort();
+}
+}
+#endif
+
 #ifdef _WIN32
 extern "C" {
 void* NativeAllocateException(std::size_t size) asm("__cxa_allocate_exception");
@@ -84,37 +98,4 @@ void* NativeInitPrimaryException(void* object, std::type_info* type, void (*dest
     return __cxa_init_primary_exception_nid_postfix(object, type, destructor);
 }
 }
-#endif
-
-#ifdef __APPLE__
-static_assert(LibcException::PrimaryClass == 0x414e5950432b2b00);
-
-extern "C" void* LibcSystemUnwindResume() {
-    static void* const resume = [] {
-        void* found = dlsym(RTLD_DEFAULT, "_Unwind_Resume");
-        if (!found) std::abort();
-        return found;
-    }();
-    return resume;
-}
-
-asm(R"(
-    .text
-    .private_extern __Unwind_Resume
-    .p2align 4
-__Unwind_Resume:
-    movq (%rdi), %rax
-    andq $-2, %rax
-    movabsq $0x414e5950432b2b00, %rcx
-    cmpq %rcx, %rax
-    je 1f
-    cmpq $0, 16(%rdi)
-    jne 1f
-    pushq %rdi
-    callq _LibcSystemUnwindResume
-    popq %rdi
-    jmpq *%rax
-1:
-    jmp __Unwind_Resume_nid_postfix
-)");
 #endif
