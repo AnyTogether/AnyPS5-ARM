@@ -450,9 +450,9 @@ void VerifyTargetOptions() {
     const auto forkReplay = serializer.Deserialize(EncodeBase64(forkBytes));
     Require(forkReplay.request.target.subgroupStages == 0x12u && forkReplay.request.target.meshAsCompute);
     forkBytes.resize(forkBytes.size() - 5u);
-    forkBytes[4] = 66u;
-    const auto forkReplay63 = serializer.Deserialize(EncodeBase64(forkBytes));
-    Require(forkReplay63.request.target.subgroupStages == 0xffffffffu && !forkReplay63.request.target.meshAsCompute);
+    forkBytes[4] = 68u;
+    const auto forkReplay68 = serializer.Deserialize(EncodeBase64(forkBytes));
+    Require(forkReplay68.request.target.subgroupStages == 0xffffffffu && !forkReplay68.request.target.meshAsCompute);
 }
 
 int VerifyVersion56Compatibility() {

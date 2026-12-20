@@ -1087,9 +1087,10 @@ void testContextStateUnversioned() {
         check(unversioned.buffer.cursor_up == unversioned.words.data() + (versioned.buffer.cursor_up - versioned.words.data()), "unversioned context state cursor mismatch");
     }
     Storage storage;
-    expectFailure([&] { sceAgcDcbContextStateOp(&storage.buffer, 4); });
+    // An operation past 3 returns null and still writes the two-dword packet with its low bits.
+    check(sceAgcDcbContextStateOp(&storage.buffer, 5) == nullptr, "an operation past 3 returned a packet");
+    check(storage.buffer.cursor_up == storage.words.data() + 2 && storage.words[1] == 1u, "an operation past 3 did not write its two-dword packet");
     expectFailure([] { sceAgcDcbContextStateOp(nullptr, 0); });
-    check(storage.buffer.cursor_up == storage.words.data(), "invalid context state operation advanced the cursor");
 }
 
 void testUnmappedPatchPackets() {

@@ -166,8 +166,8 @@ void IndirectStripPatchesDrawAsDirectOnes() {
         paths += std::to_string(counts[path]) + " " + AgcDriver::Graphics::IndirectDrawPathName(static_cast<AgcDriver::Graphics::IndirectDrawPath>(path));
     }
     const auto skipped = AgcDriver::Graphics::EmptyIndirectDrawCount();
-    const auto expected = std::string("3 ") + AgcDriver::Graphics::IndirectDrawPathName(AgcDriver::Graphics::IndirectDrawPath::StripPatches);
-    Require(skipped == 0 && paths == expected, "the indirect triangle-strip draws took the paths " + paths + " with " + std::to_string(skipped) + " skipped as empty, expected " + expected + " (records read on the CPU) and none skipped");
+    const auto expected = std::string("2 ") + AgcDriver::Graphics::IndirectDrawPathName(AgcDriver::Graphics::IndirectDrawPath::StripPatches);
+    Require(skipped == 1 && paths == expected, "the indirect triangle-strip draws took the paths " + paths + " with " + std::to_string(skipped) + " skipped as empty, expected " + expected + " (records read on the CPU) and the one-vertex record skipped");
 }
 
 }

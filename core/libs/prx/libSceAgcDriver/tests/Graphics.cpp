@@ -11569,6 +11569,7 @@ void barycentricEmulationTests() {
         request.target.vulkanVersion = 0x00401000u;
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 64;
+        request.target.supportedCapabilities = geometryCapabilities;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         const auto result = Recompile(request);
@@ -11600,6 +11601,7 @@ void barycentricEmulationTests() {
         request.target.vulkanVersion = 0x00401000u;
         request.target.spirvVersion = 0x00010300u;
         request.target.subgroupSize = 64;
+        request.target.supportedCapabilities = geometryCapabilities;
         request.layout.pushConstantSizeBytes = 128;
         request.useCache = false;
         return Recompile(request);

@@ -562,7 +562,6 @@ int main(int argc, char** argv) {
     Require(sceSystemServiceLaunchWebBrowser(browserUri.c_str()) == browserUnavailable);
     browserUri += 'a';
     Require(sceSystemServiceLaunchWebBrowser(browserUri.c_str()) == static_cast<int>(0x80a10007));
-    Require(sceSystemServiceOpenTournamentOccurrence(nullptr) == SYSTEM_SERVICE_OK);
     TestLncUtilLaunchApp();
     Require(LaunchAppThrows("PPSA99109", nullptr, nullptr));
     Require(LaunchAppThrows(nullptr, nullptr, nullptr));

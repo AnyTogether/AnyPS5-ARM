@@ -1792,7 +1792,7 @@ void testPassDrawProfile() {
         AgcDriver::PerformanceCounters::AddPacketNanoseconds(false, 1250000);
     }).join();
     const auto json = drawProfileJson(drawProfileSince(start));
-    check(json == ",\"profiled_draws\":0,\"draw_packet_ms\":2.500,\"dispatch_packet_ms\":1.250,\"draw_phase_totals_ms\":{\"validate\":0.000,\"vertex\":0.000,\"setup\":0.000,\"readTarget\":0.000,\"prepare\":0.000,\"lookup\":0.000,\"resources\":0.000,\"pipeline\":0.000,\"record\":0.000,\"keep\":0.000,\"sync\":0.000,\"writeBack\":0.000,\"describe\":0.000}", "a pass did not report the packet time its workers added and every draw phase");
+    check(json == ",\"profiled_draws\":0,\"draw_packet_ms\":2.500,\"dispatch_packet_ms\":1.250,\"draw_phase_totals_ms\":{\"validate\":0.000,\"vertex\":0.000,\"setup\":0.000,\"readTarget\":0.000,\"prepare\":0.000,\"lookup\":0.000,\"resources\":0.000,\"pipeline\":0.000,\"rec:flush\":0.000,\"rec:bindings\":0.000,\"rec:passAccess\":0.000,\"rec:startPass\":0.000,\"rec:begin\":0.000,\"rec:bind\":0.000,\"rec:push\":0.000,\"rec:commands\":0.000,\"record\":0.000,\"keep\":0.000,\"sync\":0.000,\"writeBack\":0.000,\"describe\":0.000}", "a pass did not report the packet time its workers added and every draw phase");
 }
 
 void testBlockingSubmission(const std::filesystem::path& directory) {
