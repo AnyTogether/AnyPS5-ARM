@@ -645,6 +645,7 @@
   "settingsFileFailed": "Ini bukan fail tetapan AnyPS5",
   "stickModifier": "Pergerakan Perlahan",
   "diagnosisMissingModule": "Modul hilang: %@. Membuka semula permainan mungkin dapat membetulkannya.",
+  "diagnosisFolderBlocked": "macOS menyekat permainan daripada foldernya sendiri. Benarkan dalam Tetapan Sistem → Privasi & Keselamatan → Fail & Folder, atau alihkan folder permainan keluar dari Muat Turun, Desktop atau Dokumen.",
   "diagnosisUnsupported": "Permainan meminta fungsi sistem yang belum disokong: %@",
   "diagnosisGpuLost": "GPU berhenti bertindak balas.",
   "diagnosisOutOfMemory": "Permainan kehabisan memori.",

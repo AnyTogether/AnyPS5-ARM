@@ -645,6 +645,7 @@
   "settingsFileFailed": "To nie jest plik ustawień AnyPS5",
   "stickModifier": "Powolny ruch",
   "diagnosisMissingModule": "Brakujący moduł: %@. Ponowne odblokowanie gry może to naprawić.",
+  "diagnosisFolderBlocked": "macOS zablokował grze dostęp do jej własnego folderu. Zezwól na niego w Ustawienia systemowe → Prywatność i ochrona → Pliki i foldery albo przenieś folder z grami poza Pobrane, Biurko i Dokumenty.",
   "diagnosisUnsupported": "Gra poprosiła o funkcję systemową, która nie jest jeszcze obsługiwana: %@",
   "diagnosisGpuLost": "GPU przestało odpowiadać.",
   "diagnosisOutOfMemory": "Grze zabrakło pamięci.",

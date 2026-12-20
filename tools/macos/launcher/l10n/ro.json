@@ -645,6 +645,7 @@
   "settingsFileFailed": "Acesta nu este un fișier de setări AnyPS5",
   "stickModifier": "Mișcare lentă",
   "diagnosisMissingModule": "Modul lipsă: %@. Deblocarea din nou a jocului ar putea remedia problema.",
+  "diagnosisFolderBlocked": "macOS a blocat accesul jocului la propriul dosar. Permite accesul în Setări sistem → Confidențialitate și securitate → Fișiere și dosare sau mută dosarul cu jocuri din Descărcări, Desktop sau Documente.",
   "diagnosisUnsupported": "Jocul a solicitat o funcție de sistem care nu este încă acceptată: %@",
   "diagnosisGpuLost": "GPU a încetat să mai răspundă.",
   "diagnosisOutOfMemory": "Jocului i s-a terminat memoria disponibilă.",

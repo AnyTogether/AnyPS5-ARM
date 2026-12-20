@@ -5,6 +5,9 @@ import Foundation
 public enum Diagnosis: Equatable, Sendable {
     /// dyld could not find a module the executable links.
     case missingModule(String)
+    /// macOS kept the game from opening a module in its own folder: the folder is in Downloads,
+    /// Desktop or Documents, and the game was not allowed there.
+    case folderBlocked(String)
     /// The game called a system function the engine does not implement yet.
     case unsupported(String)
     /// The GPU device was lost.
@@ -34,14 +37,17 @@ public enum Diagnosis: Equatable, Sendable {
     /// ended without a sign of trouble.
     public static func read(session: String, crashReport: String? = nil) -> Diagnosis? {
         if let module = firstMatch(#"Library not loaded: (?:@rpath/)?(\S+)"#, in: session) {
-            return .missingModule((module as NSString).lastPathComponent)
+            let name = (module as NSString).lastPathComponent
+            return session.contains("(file system sandbox blocked open())") ? .folderBlocked(name) : .missingModule(name)
         }
         if let message = firstMatch(#"uncaught C\+\+ exception \S+ of type [^\n,]+, what\(\): ([^\n]+)"#, in: session)
             ?? firstMatch(#"terminating (?:due to|with) uncaught exception of type \S+?: ([^\n]+)"#, in: session) {
             return classify(message)
         }
         if session.contains("VK_ERROR_DEVICE_LOST") { return .gpuLost }
-        if session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
+        // The engine goes on after a failed allocation it has another way for, such as a memory import:
+        // in a game that then ended in order, the failure is no reason.
+        if !endedInOrder(session), session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
         if session.contains("[libc] abort() called") { return .aborted }
         if let crashReport, let exception = crashException(crashReport) { return .crashed(exception) }
         if let code = lastMatch(#"^\[libc\] (?:exit|_Exit)\((-?\d+)\) called"#, in: session).flatMap(Int.init), code != 0 { return .exited(code) }
@@ -52,6 +58,7 @@ public enum Diagnosis: Equatable, Sendable {
     public var report: String {
         switch self {
         case .missingModule(let name): return "Missing module: \(name)"
+        case .folderBlocked(let name): return "macOS blocked the game from its own folder: \(name)"
         case .unsupported(let function): return "Unsupported system function: \(function)"
         case .gpuLost: return "The GPU device was lost (VK_ERROR_DEVICE_LOST)"
         case .outOfMemory: return "Out of memory"
@@ -65,6 +72,12 @@ public enum Diagnosis: Equatable, Sendable {
     /// A log that ends on the GPU's shutdown summary: the engine went down in order.
     public static func cleanShutdown(_ session: String) -> Bool {
         session.suffix(16 * 1024).contains("host imports at shutdown")
+    }
+
+    /// A log whose last exit line has status 0: the window was closed, the launcher asked the game
+    /// to quit, or the game ended itself.
+    static func endedInOrder(_ session: String) -> Bool {
+        lastMatch(#"^\[exit\] .*\(code (-?\d+)\)"#, in: session) == "0"
     }
 
     /// The crashed thread of an .ips crash report, innermost first: "0  image  symbol + 12", or

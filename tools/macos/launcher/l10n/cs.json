@@ -645,6 +645,7 @@
   "settingsFileFailed": "Toto není soubor nastavení AnyPS5",
   "stickModifier": "Pomalý pohyb",
   "diagnosisMissingModule": "Chybějící modul: %@. Problém může vyřešit opětovné odemknutí hry.",
+  "diagnosisFolderBlocked": "macOS zablokoval hře přístup k její vlastní složce. Povolte ho v nabídce Nastavení systému → Soukromí a zabezpečení → Soubory a složky, nebo přesuňte složku s hrami mimo Stahování, Plochu a Dokumenty.",
   "diagnosisUnsupported": "Hra vyžadovala systémovou funkci, která zatím není podporována: %@",
   "diagnosisGpuLost": "Aplikace GPU přestala reagovat.",
   "diagnosisOutOfMemory": "Hře došla paměť.",

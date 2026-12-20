@@ -645,6 +645,7 @@
   "settingsFileFailed": "これは AnyPS5 設定ファイルではありません",
   "stickModifier": "ゆっくりとした動き",
   "diagnosisMissingModule": "モジュールがありません: %@。ゲームのロックを再度解除すると問題が解決する可能性があります。",
+  "diagnosisFolderBlocked": "macOS がゲーム自身のフォルダへのアクセスをブロックしました。システム設定 → プライバシーとセキュリティ → ファイルとフォルダで許可するか、ゲームフォルダをダウンロード、デスクトップ、書類の外に移動してください。",
   "diagnosisUnsupported": "ゲームはまだサポートされていないシステム機能を要求しました: %@",
   "diagnosisGpuLost": "GPU が応答を停止しました。",
   "diagnosisOutOfMemory": "ゲームのメモリが不足しました。",

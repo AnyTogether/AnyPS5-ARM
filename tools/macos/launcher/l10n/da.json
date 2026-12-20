@@ -645,6 +645,7 @@
   "settingsFileFailed": "Dette er ikke en AnyPS5-indstillingsfil",
   "stickModifier": "Langsom bevægelse",
   "diagnosisMissingModule": "Manglende modul: %@. Det kan muligvis løses ved at låse spillet op igen.",
+  "diagnosisFolderBlocked": "macOS blokerede spillets adgang til dets egen mappe. Giv tilladelse under Systemindstillinger → Anonymitet og sikkerhed → Arkiver og mapper, eller flyt spilmappen ud af Overførsler, Skrivebord eller Dokumenter.",
   "diagnosisUnsupported": "Spillet anmodede om en systemfunktion, der endnu ikke understøttes: %@",
   "diagnosisGpuLost": "GPU holdt op med at svare.",
   "diagnosisOutOfMemory": "Spillet løb tør for hukommelse.",
