@@ -645,6 +645,7 @@
   "settingsFileFailed": "这不是 AnyPS5 设置文件",
   "stickModifier": "缓慢移动",
   "diagnosisMissingModule": "缺少模块：%@。重新解锁游戏可能会修复此问题。",
+  "diagnosisFolderBlocked": "macOS 阻止了游戏访问自己的文件夹。请在“系统设置”→“隐私与安全性”→“文件与文件夹”中允许，或将游戏文件夹移出“下载”、“桌面”或“文稿”。",
   "diagnosisUnsupported": "游戏请求了尚不支持的系统功能：%@",
   "diagnosisGpuLost": "GPU 停止响应。",
   "diagnosisOutOfMemory": "游戏内存不足。",

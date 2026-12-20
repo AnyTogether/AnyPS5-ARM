@@ -645,6 +645,7 @@
   "settingsFileFailed": "Detta är inte en inställningsfil för AnyPS5",
   "stickModifier": "Långsam rörelse",
   "diagnosisMissingModule": "Saknad modul: %@. Att låsa upp spelet på nytt kan lösa problemet.",
+  "diagnosisFolderBlocked": "macOS blockerade spelets åtkomst till sin egen mapp. Tillåt den under Systeminställningar → Integritet och säkerhet → Filer och mappar, eller flytta spelmappen från Hämtade filer, Skrivbord eller Dokument.",
   "diagnosisUnsupported": "Spelet anropade en systemfunktion som ännu inte stöds: %@",
   "diagnosisGpuLost": "GPU slutade svara.",
   "diagnosisOutOfMemory": "Spelet fick slut på minne.",

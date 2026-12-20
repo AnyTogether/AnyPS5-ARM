@@ -645,6 +645,7 @@
   "settingsFileFailed": "This is not an AnyPS5 settings file",
   "stickModifier": "Slow Movement",
   "diagnosisMissingModule": "Missing module: %@. Unlocking the game again may fix it.",
+  "diagnosisFolderBlocked": "macOS blocked the game from its own folder. Allow it in System Settings → Privacy & Security → Files & Folders, or move your games folder out of Downloads, Desktop or Documents.",
   "diagnosisUnsupported": "The game asked for a system function that is not supported yet: %@",
   "diagnosisGpuLost": "The GPU stopped responding.",
   "diagnosisOutOfMemory": "The game ran out of memory.",
