@@ -1,0 +1,5 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Mip levels past the full chain](../../../core/libs/prx/libSceAgcDriver/Graphics/include/GuestTextureResource.hpp) - a T# may name more levels (`MAX_MIP` + 1, or `LAST_LEVEL` + 1) than its extent's full chain; on the GPU each extra level is 1x1. A Vulkan image cannot hold them, so [the host image](../../../core/libs/prx/libSceAgcDriver/Graphics/src/Texture.cpp) keeps only the full chain while the guest layout covers every level: the extra levels are neither uploaded nor written back, and a sample whose LOD reaches them reads the last host level. A [storage binding](../../../core/libs/prx/libSceAgcDriver/Graphics/src/ShaderResources.cpp) of an extra level is bound like a null T# (stores dropped, loads zero) where the GPU keeps the 1x1 texel. A [T#](../../../core/libs/prx/libSceAgcDriver/Graphics/src/GuestTextureResource.cpp) whose `BASE_LEVEL` is past the full chain, and a [color target](../../../core/libs/prx/libSceAgcDriver/Graphics/src/State.cpp) of such a level, throw.
