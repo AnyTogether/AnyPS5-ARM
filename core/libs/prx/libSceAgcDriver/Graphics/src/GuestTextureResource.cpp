@@ -423,6 +423,7 @@ GuestTextureResource DecodeTextureResource(std::span<const std::uint32_t> descri
         requireDescribed(fits, "guest texture descriptor starts past the surface's last mip level at levels that would move the surface's own");
         result.mipCount = lastLevel + 1u;
     }
+    Require(result.baseLevel < FullMipChain(result), "guest texture descriptor views a mip level past its full mip chain, which is not implemented" + describe());
     return result;
 }
 

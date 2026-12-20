@@ -2844,6 +2844,7 @@ ColorTarget DecodeColorBuffer(const Registers& cx, std::uint32_t slot, bool allo
     std::uint64_t mipOffset = 0;
     color.surfaceExtent = color.extent;
     color.mipCount = maxMip + 1u;
+    Require(viewMip < static_cast<std::uint32_t>(std::bit_width(std::max({color.extent.width, color.extent.height, volume ? color.depth : 1u}))), "color target renders a mip level past its full mip chain, which is not implemented");
     color.mip = viewMip;
     std::uint32_t firstTailLevel = maxMip + 1u;
     if (maxMip != 0) {
