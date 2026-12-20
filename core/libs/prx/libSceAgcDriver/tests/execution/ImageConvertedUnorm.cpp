@@ -1152,16 +1152,15 @@ int CheckPackedStorageFallback(AgcDriver::VulkanDevice& device, PackedStorageCas
     if (test == PackedStorageCase::MipExtent) {
         GuestBlock block;
         auto descriptor = PackedClearDescriptor(block.Data(), format, 1);
-        descriptor.width = 1;
         descriptor.mipCount = probe.mipLimit;
         probe.expectedInterceptedMips = descriptor.mipCount;
         try {
             static_cast<void>(StorageTexture::Create(context, *context.detiler, descriptor, 0));
-            Require(false, "the over-chain mip request bypassed the creation probe");
+            Require(false, "the mip request at the queried limit bypassed the creation probe");
         } catch (const PackedStorageCreateIntercept&) {
         }
         probe.expectedInterceptedMips = 0;
-        Require(probe.creations == 2, "the over-chain mip request did not reach creation");
+        Require(probe.creations == 2, "the mip request at the queried limit did not reach creation");
         descriptor.mipCount = probe.mipLimit + 1u;
         CheckPackedStorageRejection(context, descriptor, "storage image format " + std::to_string(PackedTestFormat) + " with usage ");
         Require(probe.nativeQueries == 1 && probe.fallbackQueries == 1, "the mip requests repeated a cached query");
