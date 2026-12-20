@@ -1355,7 +1355,6 @@ if(BUILD_TESTING)
     set_tests_properties(guest_clock_pause guest_clock_pause_scaled PROPERTIES TIMEOUT 20)
     set_tests_properties(guest_clock_pause_scaled PROPERTIES ENVIRONMENT "APS5_TIME_SCALE=0.5")
     if(APPLE)
-        # 2000 yields: each can cost a 10 ms quantum while other threads wait for a core, and the CI Mac has three.
         set_tests_properties(guest_clock_pause guest_clock_pause_scaled PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
     endif()
     if(WIN32)
