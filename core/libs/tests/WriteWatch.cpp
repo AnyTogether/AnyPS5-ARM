@@ -762,6 +762,12 @@ void CheckReadTrapUntrapped() {
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");
     GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), region.page);
 
+    region.base[2 * region.page] = 0x22;
+    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + 2 * region.page, region.page), "an untrapped access was refused over an untrapped page");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 1) == std::set<std::size_t>({2}), "a write was not collected during an untrapped access");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base + 2 * region.page, region.page);
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 1).empty(), "an untrapped access kept a collected page marked written");
+
     Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page), "an untrapped access was granted over a trap being resolved");
     gate.unlock();
     while (!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base, 2 * region.page)) std::this_thread::yield();
