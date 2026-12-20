@@ -1,3 +1,4 @@
+#include "prx/libc/include/HostThread.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
@@ -1343,12 +1344,16 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             prebuilt = true;
             return;
         }
-        const VkPipelineCache pipelineCache = (state.stages.tessellation || barycentricPatches || state.rectList) && !context.tessellationPipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
+        std::size_t spirvWords = 0;
+        for (const auto& shader : shaders) spirvWords += shader.program != nullptr ? shader.program->spirv.size() : 0u;
+        const VkPipelineCache pipelineCache = (state.stages.tessellation || barycentricPatches || state.rectList) && !context.tessellationPipelineCache ? VK_NULL_HANDLE : PipelineCacheForSpirv(context, spirvWords);
         if (PipelineBuildStartLogging()) LogPipelineBuildStart(libraries ? "graphics libraries" : "graphics", shaders);
         if (libraries) pipeline = LinkPipelineFromLibraries(context, pipelineInfo, rendering, layoutInfo, keys, &optimized, false, _modules);
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+            const auto createPipeline = [&] { Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines"); };
+            if (spirvWords > LargePipelineSpirvWords) Libc::RunOnLargeStack(LargePipelineStackBytes, createPipeline);
+            else createPipeline();
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
