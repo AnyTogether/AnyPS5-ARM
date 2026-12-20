@@ -2256,6 +2256,7 @@ static int connect_stream_p2p(int s, const Sock& socket, const void* addr, std::
             return fail(NET_EBADF);
         }
         it->second.bound = true;
+        it->second.connectAttempted = true;
         it->second.streamPeer = *peer;
         it->second.streamPeerPort = ntohs(port);
         it->second.streamPeerVport = vport;
