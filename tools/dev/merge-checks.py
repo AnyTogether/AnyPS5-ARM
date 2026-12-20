@@ -18,13 +18,13 @@ Exit status 1 when any is found.
 import collections, os, re, subprocess, sys
 
 def git(*args, check=True):
-    r = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace")
+    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         sys.exit(f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout
 
 def show(rev, path):
-    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True, errors="replace")
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     return r.stdout if r.returncode == 0 else None
 
 def merged_text(merge, path):
