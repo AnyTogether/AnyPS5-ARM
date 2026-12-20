@@ -1885,7 +1885,7 @@ private:
 
     bool readTrapped(std::uintptr_t address) {
         if (!_trapping.load(std::memory_order_acquire)) return false;
-        const FaultLock lock(_lock);
+        const Lock lock(_lock, SiteFault);
         const auto* state = pageState(pageStart(address));
         return state != nullptr && (*state & ReadTrapped) != 0;
     }
