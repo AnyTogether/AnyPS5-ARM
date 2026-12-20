@@ -2048,6 +2048,10 @@ std::uint32_t EmitPermlane16U32(SpirvValueEmitContext& ctx, const IrValue& inst)
     auto& state = ctx.state;
     const auto flags = inst.Flags<PermlaneFlags>();
     if (flags.x16 && state.hostSubgroupSize <= 16u && HostSubgroupNarrowerThanWave(state)) {
+        if (HostSubgroupSingleLane(state)) {
+            const auto scan = MatchRowScan(inst.Argument(0), state.program.Resources().stage, false);
+            if (scan && CrossesRowsOf(&inst, Resolved(inst.Argument(0)), false)) return ConstantU32(state, scan->reduction->identity);
+        }
         if (HostSubgroupSingleLane(state) && CrossesElectedMaxScan(inst, state.program)) return ctx.Arg(inst, 0);
         FailOutsideHostSubgroup(ctx, inst, "v_permlanex16_b32 from lanes 16-31");
     }

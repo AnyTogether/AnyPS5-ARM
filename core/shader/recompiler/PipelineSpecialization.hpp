@@ -1,6 +1,7 @@
 #ifndef CORE_SHADER_RECOMPILER_PIPELINESPECIALIZATION_HPP
 #define CORE_SHADER_RECOMPILER_PIPELINESPECIALIZATION_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 
@@ -30,6 +31,7 @@ inline constexpr std::uint32_t D16TowardZeroBase = 65792u;
 inline constexpr std::uint32_t RectListCullNan = 65407u;
 inline constexpr std::uint32_t ImageNormalizedValues = 1u << (4u * ImageComponentBits);
 enum class ImageComponentConstant : std::uint32_t { None, Zero, IntegerOne, FloatOne };
+inline constexpr std::size_t LargeModuleWords = std::size_t{1} << 18u;
 inline constexpr std::uint32_t VertexBase = 4096u;
 inline constexpr std::uint32_t VertexWords = 6u;
 inline constexpr std::uint32_t PushDataOffset = 8188u;

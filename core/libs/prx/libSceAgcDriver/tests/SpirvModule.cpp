@@ -1,6 +1,8 @@
 #include "SpirvBackend/SpirvModule.hpp"
 #include "SpirvBackend/SpirvSpecialization.hpp"
 #include "Recompiler.hpp"
+#include "PipelineSpecialization.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PackedComputeModule.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -1385,6 +1387,48 @@ void testUntypedResultsAtTheBoundAreRejected() {
     check(!normalizedOrEmpty(module, "an OpTypeVoid at bound - 1 was not normalized").empty(), "an OpTypeVoid at bound - 1 was rejected");
 }
 
+void testPackedModuleFallsBackToTheOriginal() {
+    std::vector<std::uint32_t> words{
+        spv::MagicNumber, 0x00010300u, 0u, 12u, 0u,
+        (4u << spv::WordCountShift) | spv::OpTypeInt, 1u, 32u, 0u,
+        (4u << spv::WordCountShift) | spv::OpConstant, 1u, 2u, 0u,
+        (5u << spv::WordCountShift) | spv::OpFunction, 3u, 4u, 0u, 5u,
+        (2u << spv::WordCountShift) | spv::OpLabel, 6u,
+        (2u << spv::WordCountShift) | spv::OpBranch, 7u,
+        (2u << spv::WordCountShift) | spv::OpLabel, 7u,
+        (5u << spv::WordCountShift) | spv::OpPhi, 1u, 8u, 2u, 6u,
+        (5u << spv::WordCountShift) | spv::OpPhi, 1u, 9u, 2u, 6u,
+        (1u << spv::WordCountShift) | spv::OpReturn,
+        (1u << spv::WordCountShift) | spv::OpFunctionEnd,
+    };
+    const auto same = [](std::span<const std::uint32_t> left, std::span<const std::uint32_t> right) { return std::ranges::equal(left, right); };
+    check(same(AgcDriver::PackedComputeModule(words, true).Words(), words), "a small compute module was packed");
+    words.resize(PipelineSpecialization::LargeModuleWords, (1u << spv::WordCountShift) | spv::OpNop);
+    check(same(AgcDriver::PackedComputeModule(words, false).Words(), words), "a large compute module was packed for a driver other than MoltenVK");
+    AgcDriver::PackedComputeModule accepted(words, true);
+    check(!same(accepted.Words(), words), "a large compute module was not packed for MoltenVK");
+    int replaced = 0;
+    accepted.Build([] {}, [&] { ++replaced; });
+    check(replaced == 0, "an accepted packed module was replaced");
+    AgcDriver::PackedComputeModule refused(words, true);
+    int builds = 0;
+    refused.Build([&] { if (++builds == 1) throw std::runtime_error("refused"); }, [&] { replaced += same(refused.Words(), words) ? 1 : 0; });
+    check(builds == 2 && replaced == 0, "a refused packed module was not built again with fewer live values");
+    AgcDriver::PackedComputeModule refusedTwice(words, true);
+    builds = 0;
+    refusedTwice.Build([&] { if (++builds <= 2) throw std::runtime_error("refused"); }, [&] { replaced += same(refusedTwice.Words(), words) ? 1 : 0; });
+    check(builds == 3 && replaced == 1, "a module refused twice was not built again from the original");
+    bool thrown = false;
+    AgcDriver::PackedComputeModule original(words, false);
+    builds = 0;
+    try {
+        original.Build([&] { ++builds; throw std::runtime_error("refused"); }, [&] { ++replaced; });
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    check(thrown && builds == 1 && replaced == 1, "a module that was never packed was built twice");
+}
+
 int main() {
     testNormalizedConstantsIgnoreDeadValuesAndDeclarationOrder();
     testNormalizedConstantsDeclineIncompleteSwitchCases();
@@ -1429,6 +1473,7 @@ int main() {
     testInternedSpirvReleasesUnusedWords();
     testInstructionLengthBounds();
     testDeferredPhiValidation();
+    testPackedModuleFallsBackToTheOriginal();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

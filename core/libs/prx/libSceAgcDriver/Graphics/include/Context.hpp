@@ -390,6 +390,7 @@ struct Context {
     bool hostImportsInHeapUsage = false;
     bool queryBatchesNeedFence = false;
     bool tessellationPipelineCache = true;
+    bool largePipelineCache = true;
     bool orderedInterlockEpilogs = false;
     bool imageTableUpdateAfterBind = false;
     bool samplerTableUpdateAfterBind = false;

@@ -26,6 +26,10 @@ int main() {
             std::fprintf(stderr, "driver %d: expected tessellation pipelines %s the pipeline cache\n", static_cast<int>(item.driver), item.usable ? "to use" : "not to use");
             ++failures;
         }
+        if (AgcDriver::LargePipelineCacheUsable(item.driver) != item.usable) {
+            std::fprintf(stderr, "driver %d: expected very large pipelines %s the pipeline cache\n", static_cast<int>(item.driver), item.usable ? "to use" : "not to use");
+            ++failures;
+        }
     }
     return failures == 0 ? 0 : 1;
 }
