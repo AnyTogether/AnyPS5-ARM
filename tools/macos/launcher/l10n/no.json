@@ -645,6 +645,7 @@
   "settingsFileFailed": "Dette er ikke en AnyPS5-innstillingsfil",
   "stickModifier": "Sakte bevegelse",
   "diagnosisMissingModule": "Manglende modul: %@. Å låse opp spillet på nytt kan løse problemet.",
+  "diagnosisFolderBlocked": "macOS blokkerte spillets tilgang til sin egen mappe. Gi tillatelse under Systeminnstillinger → Personvern og sikkerhet → Filer og mapper, eller flytt spillmappen ut av Nedlastinger, Skrivebord eller Dokumenter.",
   "diagnosisUnsupported": "Spillet ba om en systemfunksjon som ennå ikke støttes: %@",
   "diagnosisGpuLost": "GPU sluttet å svare.",
   "diagnosisOutOfMemory": "Spillet gikk tom for minne.",
