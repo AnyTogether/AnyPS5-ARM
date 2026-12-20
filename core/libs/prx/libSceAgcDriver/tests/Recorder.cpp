@@ -14707,6 +14707,32 @@ void inPassSampleDumpTests(Recorder& recorder, const Context& context, const Cov
     const auto folded = samples(words[0]);
     Require(folded > base && folded == recorder.SamplesTotal(), "segments folded at Submit without a dump were lost");
     if (context.occlusionQueryPrecise) Require(folded == base + passes * CoverPass::Samples, "segments folded at Submit without a dump counted the wrong samples");
+    if (std::getenv("APS5_NO_PAIRED_OCCLUSION") == nullptr) {
+        std::fill(words, words + 256, 0);
+        for (std::size_t i = 0; i < 8; ++i) {
+            const auto off = i * 16;
+            Require(recorder.DumpSamples(target + off, address + off), "a paired begin dump was not queued");
+            cover.Draw(recorder);
+            Require(recorder.DumpSamples(target + off + 8, address + off + 8), "a paired end dump was not queued");
+        }
+        Require(!recorder.CountingSamples(), "eight consecutive paired occlusion queries did not pause sample counting");
+        cover.Draw(recorder);
+        Require(!recorder.CountingSamples(), "a draw between paired queries resumed sample counting");
+        Require(recorder.DumpSamples(target + 0x200, address + 0x200), "a 256-byte paired begin dump was not queued");
+        Require(recorder.CountingSamples(), "opening a paired occlusion query did not resume sample counting");
+        cover.Draw(recorder);
+        Require(recorder.DumpSamples(target + 0x300, address + 0x300), "a 256-byte paired end dump was not queued");
+        Require(!recorder.CountingSamples(), "closing a 256-byte paired occlusion query did not pause sample counting");
+        recorder.Sync();
+        for (std::size_t i = 0; i < 8; ++i) {
+            const auto delta = samples(words[i * 2 + 1]) - samples(words[i * 2]);
+            Require((words[i * 2] & SampleReady) != 0 && (words[i * 2 + 1] & SampleReady) != 0 && delta > 0, "a paired occlusion query lost samples");
+            if (context.occlusionQueryPrecise) Require(delta == CoverPass::Samples, "a paired occlusion query counted the wrong samples");
+        }
+        const auto wideDelta = samples(words[0x300 / 8]) - samples(words[0x200 / 8]);
+        Require((words[0x200 / 8] & SampleReady) != 0 && (words[0x300 / 8] & SampleReady) != 0 && wideDelta > 0, "a 256-byte paired occlusion query lost samples");
+        if (context.occlusionQueryPrecise) Require(wideDelta == CoverPass::Samples, "a 256-byte paired occlusion query counted the wrong samples");
+    }
 }
 
 bool pendingKeyStoreTests(const Device& device, Recorder& recorder) {

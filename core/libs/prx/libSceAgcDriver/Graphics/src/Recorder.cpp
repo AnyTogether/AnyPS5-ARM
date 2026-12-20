@@ -2389,6 +2389,8 @@ bool Recorder::RenderPassOpen() const {
 
 void Recorder::endOpenRenderPass(PassBreak by, bool barrier) {
     ++passGeneration;
+    lastClosedSampleInPass = false;
+    sampleDrawSinceDump = false;
     auto& pass = open->renderPass;
     if (open->segmentActive) endSegment(*open);
     EndRenderPass(context, open->commands);
@@ -3209,6 +3211,11 @@ void Recorder::KeepStorePagePool(std::unique_ptr<Buffer> pool) {
 void Recorder::CountSamples() {
     GuestMemory::AssertGpuLockHeld("Recorder::CountSamples");
     gpuSampleCounter();
+    samplePairedStreak = 0;
+    openSampleQueries.clear();
+    lastClosedSampleAddress = 0;
+    lastClosedSampleInPass = false;
+    sampleDrawSinceDump = false;
     countingSamples = true;
     if (segmentMode() || open == nullptr || open->samples != VK_NULL_HANDLE) return;
     if (open->renderPass.open) {
@@ -3219,6 +3226,11 @@ void Recorder::CountSamples() {
 }
 
 std::uint64_t Recorder::SamplesTotal() {
+    samplePairedStreak = 0;
+    openSampleQueries.clear();
+    lastClosedSampleAddress = 0;
+    lastClosedSampleInPass = false;
+    sampleDrawSinceDump = false;
     if (sampleCounterState <= 0) return samplesPassed.load(std::memory_order_acquire);
     if (segmentMode() && !Idle()) Sync();
     std::uint64_t total = 0;
@@ -3235,6 +3247,7 @@ std::uint64_t Recorder::SamplesTotal() {
 
 void Recorder::NoteSampledDraw(VkCommandBuffer commands) {
     if (open == nullptr) return;
+    if (commands == open->commands) sampleDrawSinceDump = true;
     if (segmentMode()) {
         if (countingSamples && commands == open->commands && !open->segmentActive) beginSegment(*open);
         return;
@@ -3623,7 +3636,53 @@ void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t b
 bool Recorder::DumpSamples(VkDeviceAddress target, std::uint64_t address, std::uint32_t blocks) {
     GuestMemory::AssertGpuLockHeld("Recorder::DumpSamples");
     if (target == 0 || !gpuSampleCounter()) return false;
-    countingSamples = true;
+    static const bool pairedOcclusion = std::getenv("APS5_NO_PAIRED_OCCLUSION") == nullptr;
+    const auto updatePairing = [&]() {
+        if (!pairedOcclusion || !segmentMode()) {
+            countingSamples = true;
+            return;
+        }
+        if (address == 0) {
+            samplePairedStreak = 0;
+            openSampleQueries.clear();
+            lastClosedSampleAddress = 0;
+            lastClosedSampleInPass = false;
+            sampleDrawSinceDump = false;
+            countingSamples = true;
+            return;
+        }
+        const bool drewSinceDump = sampleDrawSinceDump;
+        sampleDrawSinceDump = false;
+        const auto mod = address & 0xfu;
+        const bool closed = (mod == 8u && openSampleQueries.erase(address - 8u) != 0u) || (address >= 0x100u && openSampleQueries.erase(address - 0x100u) != 0u);
+        if (closed) {
+            ++samplePairedStreak;
+            lastClosedSampleAddress = address;
+            lastClosedSampleInPass = open != nullptr && open->renderPass.open;
+            if (samplePairedStreak >= 8u && openSampleQueries.empty()) {
+                countingSamples = false;
+            }
+        } else {
+            if (countingSamples && open != nullptr && open->renderPass.open && drewSinceDump && lastClosedSampleInPass && lastClosedSampleAddress != 0 && address == lastClosedSampleAddress + 0x100u) {
+                openSampleQueries.clear();
+                samplePairedStreak = 0;
+            } else if (openSampleQueries.size() >= 64u) {
+                openSampleQueries.clear();
+                samplePairedStreak = 0;
+            }
+            lastClosedSampleInPass = false;
+            openSampleQueries.insert(address);
+            const bool wasPaused = !countingSamples;
+            countingSamples = true;
+            if (wasPaused && open != nullptr) {
+                if (open->renderPass.open) {
+                    CountPassEnd(PassEnd::Samples);
+                    endOpenRenderPass(PassBreak::Samples);
+                }
+                if (!segmentSlotReady(*open)) takeSegmentPool(*open);
+            }
+        }
+    };
     flushDeferredDispatch();
     if (segmentMode()) {
         ensureOpen();
@@ -3638,14 +3697,17 @@ bool Recorder::DumpSamples(VkDeviceAddress target, std::uint64_t address, std::u
             queued.dumpBlocks = blocks;
             ++open->queuedDumps;
             dumpsQueued.fetch_add(1, std::memory_order_relaxed);
+            updatePairing();
             return true;
         }
         FlushStores();
         Commands();
         foldSamples(*open, target, blocks);
         dumpsAtOnce.fetch_add(1, std::memory_order_relaxed);
+        updatePairing();
         return true;
     }
+    countingSamples = true;
     Commands();
     endSamples(*open);
     foldSamples(*open, target, blocks);
