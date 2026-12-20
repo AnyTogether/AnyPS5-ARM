@@ -4,15 +4,18 @@
 
 Patches live in tools/macos/patches/<title id>.json:
 
-    {"patches": [{"name": "...", "description": "...", "edits": [
-        {"address": "0x14410675e", "original": "0f84d2000000", "replacement": "90e9d2000000"}]}],
+    {"imageBase": "0x400000", "patches": [{"name": "...", "description": "...", "edits": [
+        {"address": "0x44f675e", "original": "0f84d2000000", "replacement": "90e9d2000000"}]}],
      "resolution": {"default": "1920x1080", "choices": ["1280x720", "1920x1080"], "fields": [
-        {"value": "width", "address": "0x1417e90d5", "instruction": "ba000f0000", "offset": 1}]}}
+        {"value": "width", "address": "0x1bd90d5", "instruction": "ba000f0000", "offset": 1}]}}
 
 An address is a virtual address of the relinked executable; it is mapped to a file offset through
-the executable's Mach-O segments. A patch is applied only when every one of its edits finds its
-original bytes (or its replacement, when it was applied before), so another build of the title is
-left as it is and reported.
+the executable's Mach-O segments. With `imageBase`, addresses were taken from an executable whose
+lowest load page (its __ELF0 segment) sat at that address, and are moved to where __ELF0 is in the
+executable being patched, so one file serves every `--macos-fixed-base` (the relinker's default
+was 0x140010000 for that page before it became 0x400000). Without it they are used as they are.
+A patch is applied only when every one of its edits finds its original bytes (or its replacement,
+when it was applied before), so another build of the title is left as it is and reported.
 
 The optional resolution section names the 32-bit little-endian values that set the title's output
 size: each field is the instruction at `address`, whose value starts `offset` bytes in. A field is
@@ -39,18 +42,32 @@ def segments(data):
     for _ in range(count):
         command, size = struct.unpack_from("<II", data, cursor)
         if command == LC_SEGMENT_64:
+            name = struct.unpack_from("<16s", data, cursor + 8)[0].split(b"\0", 1)[0].decode("ascii", "replace")
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", data, cursor + 24)
             if filesize != 0:
-                result.append((vmaddr, fileoff, filesize))
+                result.append((name, vmaddr, fileoff, filesize))
         cursor += size
     return result
 
 
 def file_offset(segment_list, address, length):
-    for vmaddr, fileoff, filesize in segment_list:
+    for _, vmaddr, fileoff, filesize in segment_list:
         if vmaddr <= address and address + length <= vmaddr + filesize:
             return fileoff + address - vmaddr
     raise ValueError(f"0x{address:x} is not in a file-backed segment")
+
+
+def resolve(segment_list, text, image_base):
+    address = int(text, 16)
+    if image_base is None:
+        return address
+    base = int(image_base, 16)
+    image = next((vmaddr for name, vmaddr, _, _ in segment_list if name == "__ELF0"), None)
+    if image is None:
+        raise ValueError(f"no __ELF0 segment to place {text} against")
+    if address < base:
+        raise ValueError(f"{text} is below the image base {image_base}")
+    return image + address - base
 
 
 def definition(title_id, directory=PATCHES):
@@ -74,7 +91,8 @@ def parse_resolution(text):
 def resolution_fields(eboot, title_id, directory=PATCHES):
     """The title's resolution section with the file offset of every field's value, or None when the
     title has none or a field's instruction is not where it is expected."""
-    section = definition(title_id, directory).get("resolution")
+    title = definition(title_id, directory)
+    section = title.get("resolution")
     if section is None:
         return None
     data = Path(eboot).read_bytes()
@@ -82,7 +100,7 @@ def resolution_fields(eboot, title_id, directory=PATCHES):
     fields = []
     for field in section["fields"]:
         instruction = bytes.fromhex(field["instruction"])
-        offset = file_offset(segment_list, int(field["address"], 16), len(instruction))
+        offset = file_offset(segment_list, resolve(segment_list, field["address"], title.get("imageBase")), len(instruction))
         prefix = instruction[:field["offset"]]
         if data[offset:offset + len(prefix)] != prefix:
             return None
@@ -101,7 +119,8 @@ def set_resolution(eboot, fields, resolution):
 def apply(eboot, title_id, directory=PATCHES, check=False):
     """Applies the title's patches to `eboot`; returns (name, state) pairs, state being
     "applied", "already applied" or "skipped: <reason>"."""
-    patches = load(title_id, directory)
+    title = definition(title_id, directory)
+    patches = title.get("patches", [])
     if not patches:
         return []
     data = bytearray(Path(eboot).read_bytes())
@@ -111,7 +130,7 @@ def apply(eboot, title_id, directory=PATCHES, check=False):
         planned = []
         state = None
         for edit in patch["edits"]:
-            address = int(edit["address"], 16)
+            address = resolve(segment_list, edit["address"], title.get("imageBase"))
             original = bytes.fromhex(edit["original"])
             replacement = bytes.fromhex(edit["replacement"])
             if len(original) != len(replacement):
