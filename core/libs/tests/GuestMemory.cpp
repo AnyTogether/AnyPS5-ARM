@@ -2440,6 +2440,9 @@ static void CheckFixedMappingsReachTheApplicationAreaEnd() {
     static_cast<volatile unsigned char*>(mapped)[page * 2 - 1] = 7;
     void* alias = nullptr;
     Require(sceKernelMapDirectMemory(&alias, page, 3, 0, phys + page, 0) == 0);
+#ifdef __APPLE__
+    Require(reinterpret_cast<std::uintptr_t>(alias) >= 0x8000000000ull + expectedOffset);
+#endif
     Require(static_cast<volatile unsigned char*>(alias)[page - 1] == 7);
     VirtualQueryInfo info{};
     Require(sceKernelVirtualQuery(mapped, 0, &info, sizeof(info)) == 0 && info.is_direct && info.end == applicationAreaEnd);
