@@ -1,5 +1,5 @@
 if(BUILD_TESTING)
-    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test_executable(agc_driver_frame_replay_tests tests/FrameReplay.cpp Execution/src/FrameCapture.cpp)
         target_include_directories(agc_driver_frame_replay_tests PRIVATE
                 ${LIBS_INCLUDE_DIR}
