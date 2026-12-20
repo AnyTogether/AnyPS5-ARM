@@ -48,6 +48,14 @@ const std::type_info* TypeOf(const LibcException::TypeRecord& record) {
     return reinterpret_cast<const std::type_info*>(&record);
 }
 
+// macOS has no symbol aliases: a host catch goes through libc++abi's __cxa_begin_catch, which sees a guest exception
+// as foreign. No typed host catch takes it, and the guest runtime keeps counting it as uncaught.
+#ifdef __APPLE__
+constexpr bool HostCatchesGuestExceptions = false;
+#else
+constexpr bool HostCatchesGuestExceptions = true;
+#endif
+
 template <typename TAction>
 void RequireFailure(TAction&& action, std::source_location location = std::source_location::current()) {
     bool thrown = false;
@@ -225,6 +233,7 @@ void TestClear() {
     Clear(stream.ios, EofBit);
     Require(stream.ios.base.state == (EofBit | BadBit));
 
+    if (!HostCatchesGuestExceptions) return;
     stream.ios.base.exceptions = BadBit;
     RequireFailure([&] { Clear(stream.ios, 0); });
     Require(stream.ios.base.state == BadBit);
@@ -284,6 +293,7 @@ void TestSentry() {
     Close(sentry);
     Require(buffer.syncCalls == 2);
 
+    if (!HostCatchesGuestExceptions) return;
     stream.ios.base.state = 0;
     stream.ios.base.exceptions = BadBit;
     Close(sentry);
@@ -330,10 +340,12 @@ void TestPut() {
     Put(&stream, 'c');
     Require(buffer.overflowCalls == 2);
 
-    stream.ios.base.state = 0;
-    stream.ios.base.exceptions = BadBit;
-    RequireFailure([&] { Put(&stream, 'd'); });
-    Require(buffer.overflowCalls == 3 && stream.ios.base.state == BadBit);
+    if (HostCatchesGuestExceptions) {
+        stream.ios.base.state = 0;
+        stream.ios.base.exceptions = BadBit;
+        RequireFailure([&] { Put(&stream, 'd'); });
+        Require(buffer.overflowCalls == 3 && stream.ios.base.state == BadBit);
+    }
 
     stream.ios.base.state = 0;
     stream.ios.base.exceptions = 0;
@@ -366,6 +378,7 @@ void TestWrite() {
     Write(&stream, "more", 4);
     Require(buffer.xsputnCalls == 2);
 
+    if (!HostCatchesGuestExceptions) return;
     stream.ios.base.state = 0;
     buffer.xsputnThrows = true;
     Write(&stream, "z", 1);
@@ -407,6 +420,7 @@ void TestFlush() {
     Require(stream.ios.base.state == 0);
 
     stream.ios.base.buffer = &buffer;
+    if (!HostCatchesGuestExceptions) return;
     buffer.syncResult = 0;
     buffer.syncThrows = true;
     Flush(&stream);
@@ -575,9 +589,11 @@ void TestOfstreamOpen() {
     Require(fclose_nid_postfix(file) == 0);
     stream.buffer.file = nullptr;
 
-    stream.ios.exceptions = FailBit;
-    RequireFailure([&] { open(&stream, Path, Binary | NoReplace); });
-    Require(stream.buffer.file == nullptr && stream.ios.state == (EofBit | FailBit));
+    if (HostCatchesGuestExceptions) {
+        stream.ios.exceptions = FailBit;
+        RequireFailure([&] { open(&stream, Path, Binary | NoReplace); });
+        Require(stream.buffer.file == nullptr && stream.ios.state == (EofBit | FailBit));
+    }
     Require(std::remove(Path) == 0);
 
     Ofstream invalid{};

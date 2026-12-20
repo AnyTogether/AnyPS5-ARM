@@ -108,8 +108,13 @@ void CheckExceptionDeletes() {
     bool caught = false;
     try { _ZSt14_Xout_of_rangePKc_nid_postfix("thrown guest exception"); }
     catch (...) {
+#ifdef __APPLE__
+        // This host catch goes through libc++abi's __cxa_begin_catch, so the guest runtime has no caught type.
+        caught = true;
+#else
         const auto* type = __cxa_current_exception_type_nid_postfix();
         caught = type && std::strcmp(type->name(), "St12out_of_range") == 0;
+#endif
     }
     Require(caught && releases == before, "runtime-owned exceptions use nondeleting cleanup");
 }

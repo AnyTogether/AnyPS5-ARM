@@ -7,4 +7,8 @@ if(BUILD_TESTING)
     add_test(NAME agc_unit_flags_model COMMAND agc_unit_flags_tests model)
     add_test(NAME agc_unit_flags_concurrent COMMAND agc_unit_flags_tests concurrent)
     set_tests_properties(agc_unit_flags_model agc_unit_flags_concurrent PROPERTIES TIMEOUT 20)
+    if(APPLE)
+        # 40,000 barrier phases of nine threads on a three-core CI Mac.
+        set_tests_properties(agc_unit_flags_concurrent PROPERTIES TIMEOUT 120)
+    endif()
 endif()

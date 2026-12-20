@@ -172,6 +172,11 @@ void CheckLongLineIsOneWrite() {
     if (CapturedStandardError::CountsWrites()) Require(writes.size() == 1, "a 5 KiB line reached the stream in " + std::to_string(writes.size()) + " pieces");
 }
 
+// Numbered, because the log drops a line repeated more than LogRepeatFilter::RepeatLimit times.
+std::string PlainLine(std::size_t index) {
+    return "[plain] a line written without formatting " + std::to_string(index) + "\n";
+}
+
 void CheckBurstKeepsWholeLines() {
     constexpr int Threads = 8;
     constexpr int Lines = 250;
@@ -187,7 +192,7 @@ void CheckBurstKeepsWholeLines() {
             });
         }
         threads.emplace_back([] {
-            for (int line = 0; line < Lines; ++line) std::fputs("[plain] a line written without formatting\n", Stream());
+            for (int line = 0; line < Lines; ++line) std::fputs(PlainLine(line).c_str(), Stream());
         });
         for (auto& thread : threads) thread.join();
     }
@@ -196,7 +201,7 @@ void CheckBurstKeepsWholeLines() {
     std::size_t plain = 0;
     std::size_t formatted = 0;
     const auto take = [&](const std::string& line) {
-        if (line == "[plain] a line written without formatting\n") {
+        if (line == PlainLine(plain)) {
             ++plain;
             return;
         }

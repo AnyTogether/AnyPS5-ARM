@@ -10,6 +10,10 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND CMAKE_SYSTEM_PROCESSOR MATC
         list(APPEND guest_fault_copy_registrations guest_fault_copy_syscall)
     endif()
     set_tests_properties(${guest_fault_copy_registrations} PROPERTIES TIMEOUT 20)
+    if(APPLE)
+        # Over 160,000 faults go through a signal handler under Rosetta.
+        set_tests_properties(guest_fault_copy PROPERTIES TIMEOUT 120)
+    endif()
     foreach(test ${guest_fault_copy_registrations})
         add_asan_test_options(${test} handle_segv=0:handle_sigbus=0)
     endforeach()
