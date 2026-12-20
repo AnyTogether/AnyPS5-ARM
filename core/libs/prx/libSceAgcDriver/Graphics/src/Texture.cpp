@@ -7011,9 +7011,12 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
         return found != imported.end() && found->get() == texture;
     };
     const auto blocksImport = [&](const StorageTexture* texture) { return std::any_of(refusedImports.begin(), refusedImports.end(), [&](const auto& run) { return texture->overlaps(run.first, static_cast<std::size_t>(run.second)); }); };
+    // A refusal can come after the last label settled: the quiet shortcut below would never store its blocker.
+    const bool importsRefused = !refusedImports.empty();
 #elif defined(__APPLE__)
     const auto storesOverImport = [](const StorageTexture*) { return true; };
     const auto blocksImport = [](const StorageTexture*) { return false; };
+    constexpr bool importsRefused = false;
 #endif
     {
         auto& pending = Pending();
@@ -7055,7 +7058,7 @@ void StorageTexture::StoreReadbackBeforeLabel(const char* reason, VkDevice devic
         };
 #endif
 #if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-        const bool quiet = trap && pending.quietVersion == pending.textures.Version() && pending.quietFlushing == pending.flushingChanges && pending.quietGeneration == generation;
+        const bool quiet = trap && !importsRefused && pending.quietVersion == pending.textures.Version() && pending.quietFlushing == pending.flushingChanges && pending.quietGeneration == generation;
 #else
         const bool quiet = false;
 #endif
