@@ -1517,7 +1517,9 @@ void ChainFault(int hostSignal, siginfo_t* info, void* context) {
 
 void DeliverFault(int hostSignal, siginfo_t* info, void* context) {
     const PreservedErrno preserved;
+#if defined(__linux__) && defined(__x86_64__)
     if (hostSignal == SIGILL && LibcTryEmulateMonitorx_nid_no_patch(info, context)) return;
+#endif
     auto& host = static_cast<ucontext_t*>(context)->uc_mcontext;
 #if defined(__linux__) && defined(__x86_64__)
     // CLFLUSHOPT or CLWB on a host without them runs as CLFLUSH before any guest handler sees it (#127),

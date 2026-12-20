@@ -105,8 +105,6 @@ void OneViewWritesAndRuns() {
     Require(close_nid_postfix(duplicate) == 0);
 }
 
-#ifndef __APPLE__
-// macOS maps no shared guest file views (file-backed guest mmap is Linux and Windows only).
 void MmapOfTheDescriptorSharesTheObject() {
     const int fd = Create(nullptr, Read | Write);
     auto* jit = static_cast<volatile unsigned char*>(Map(fd, Read | Write));
@@ -121,7 +119,6 @@ void MmapOfTheDescriptorSharesTheObject() {
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(const_cast<unsigned char*>(jit)), Size) == 0);
     Require(close_nid_postfix(fd) == 0);
 }
-#endif
 
 void Dup2KeepsTheDescriptorTableInStep() {
     const int fd = Create(nullptr, Read | Write);
