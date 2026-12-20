@@ -244,15 +244,14 @@ int NativeProtection(int protection) {
 // Places the view as anonymous guest memory, then replaces its pages with an alias of the object's memory.
 // Rosetta keeps the translation of code it ran through a view after a store through another view, so code a JIT
 // rewrites in place after running it stays stale until the executable view's protection changes.
-int MapView(void** address, const JitObject& object, int protection) {
-    const std::size_t bytes = object.Bytes();
-    if (const int result = DoMapAnon(address, bytes, protection, 0)) return result;
+int MapView(void** address, const JitObject& object, int protection, std::size_t offset, std::size_t bytes, int flags, std::size_t alignment) {
+    if (const int result = DoMapAnon(address, bytes, protection, flags, alignment)) return result;
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(*address, bytes);
     auto view = reinterpret_cast<mach_vm_address_t>(*address);
     vm_prot_t current = VM_PROT_NONE;
     vm_prot_t maximum = VM_PROT_NONE;
     const kern_return_t remapped = mach_vm_remap(mach_task_self(), &view, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
-                                                 reinterpret_cast<mach_vm_address_t>(object.Memory()), FALSE, &current, &maximum, VM_INHERIT_SHARE);
+                                                 reinterpret_cast<mach_vm_address_t>(object.Memory()) + offset, FALSE, &current, &maximum, VM_INHERIT_SHARE);
     if (remapped != KERN_SUCCESS) {
         DoMunmap(*address, bytes);
         throw std::runtime_error(std::string("map JIT shared memory: mach_vm_remap failed: ") + mach_error_string(remapped));
@@ -307,6 +306,17 @@ bool IsJitSharedMemory(int descriptor) {
     std::lock_guard lock(g_jitLock);
     return g_jitDescriptors.contains(descriptor);
 }
+
+#ifdef __APPLE__
+int MapJitSharedMemory(void** address, std::size_t bytes, int protection, int flags, int descriptor, std::uint64_t offset, std::size_t alignment) {
+    std::lock_guard lock(g_jitLock);
+    const auto found = g_jitDescriptors.find(descriptor);
+    if (found == g_jitDescriptors.end()) return SCE_KERNEL_ERROR_EBADF;
+    const auto& object = *found->second.object;
+    if (offset > object.Bytes() || bytes > object.Bytes() - offset) return SCE_KERNEL_ERROR_EINVAL;
+    return MapView(address, object, protection, static_cast<std::size_t>(offset), bytes, flags, alignment);
+}
+#endif
 
 void DuplicateJitSharedMemory(int from, int to) {
     if (from == to) return;
@@ -379,7 +389,7 @@ int APS5_VABI sceKernelJitMapSharedMemory(int fd, int prot, void** startOut) {
         GuestArena::GuestArenaRange_nid_postfix(&arenaBase, &arenaBytes);
         if (arenaBytes != 0 && reinterpret_cast<std::uintptr_t>(address) - arenaBase >= arenaBytes) address = nullptr;
 #ifdef __APPLE__
-        if (const int result = MapView(&address, object, prot)) return result;
+        if (const int result = MapView(&address, object, prot, 0, object.Bytes(), 0, PS5_PAGE_SIZE)) return result;
 #else
         if (const int result = DoMapShared(&address, object.Bytes(), prot, object.Host(fd))) return result;
 #endif

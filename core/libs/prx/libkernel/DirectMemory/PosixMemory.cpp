@@ -291,7 +291,12 @@ void* Map(void* address, std::size_t length, int protection,
     const int accessMode = descriptorFlags & O_ACCMODE;
     if ((protection & 1) != 0 && accessMode == O_WRONLY) return failed(GuestAccess);
     if (kind == GuestShared && (protection & 2) != 0 && accessMode == O_RDONLY) return failed(GuestAccess);
-    if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
+#ifdef __APPLE__
+    const bool jitMemory = kind == GuestShared && IsJitSharedMemory(descriptor);
+#else
+    constexpr bool jitMemory = false;
+#endif
+    if (!jitMemory && !File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
     if (invalidFixedTarget()) return failed(GuestInvalid);
 #elif defined(_WIN32)
     const int mappingDescriptor = sourceDescriptor;
@@ -320,7 +325,12 @@ void* Map(void* address, std::size_t length, int protection,
     void* mapped = nullptr;
     try {
         mapped = address;
+#ifdef __APPLE__
+        const auto result = jitMemory ? MapJitSharedMemory(&mapped, rounded, protection, placement, descriptor, static_cast<std::uint64_t>(mappingOffset), alignment)
+            : DoMapFileBacked_nid_no_patch(&mapped, rounded, protection, kind | placement, mappingDescriptor, static_cast<std::uint64_t>(mappingOffset), alignment);
+#else
         const auto result = DoMapFileBacked_nid_no_patch(&mapped, rounded, protection, kind | placement, mappingDescriptor, static_cast<std::uint64_t>(mappingOffset), alignment);
+#endif
         if (result != 0) return failed(result == SCE_KERNEL_ERROR_EINVAL ? GuestInvalid : GuestNoMemory);
         if ((placement & GuestMapFixed) != 0) ReleaseFlexibleMappingRange(reinterpret_cast<std::uintptr_t>(mapped), rounded);
         return mapped;

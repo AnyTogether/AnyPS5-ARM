@@ -72,6 +72,10 @@ bool GuestRangeMapped(std::uintptr_t start, std::uintptr_t end);
 void ForgetJitSharedMemory(int descriptor);
 void DuplicateJitSharedMemory(int from, int to);
 bool IsJitSharedMemory(int descriptor);
+#ifdef __APPLE__
+// Maps part of a JIT object for mmap of its descriptor, which only names the object on macOS.
+int MapJitSharedMemory(void** addr, size_t len, int prot, int flags, int descriptor, std::uint64_t offset, size_t alignment);
+#endif
 void GuestPageTableUsage(std::uint64_t granularity, std::uint64_t* cpu_entries, std::uint64_t* gpu_entries);
 #ifdef _WIN32
 void MarkFileMappingPastEnd(void* addr, size_t len);

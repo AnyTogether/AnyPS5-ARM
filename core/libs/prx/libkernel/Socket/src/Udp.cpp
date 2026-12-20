@@ -3197,7 +3197,17 @@ std::int64_t APS5_VABI recvfrom_nid_postfix(int descriptor, void* buffer, std::u
         // answers as the receive would (EAGAIN on a non-blocking socket).
         std::vector<char> probe(static_cast<std::size_t>(std::min<std::uint64_t>(length, socket->type == 2 ? 65536u : 1u << 20u)));
         const auto pending = ::recvfrom(socket->value, probe.data(), probe.size(), NativeReceiveFlags(flags, socket->type) | MSG_PEEK | MSG_DONTWAIT, nullptr, nullptr);
-        if (pending < 0) return Fail(NativeError());
+        if (pending < 0) {
+            const int error = NativeError();
+            // A peek leaves the socket's pending error (a port-unreachable reply) in place, and the receive it
+            // stands for takes it. Reading SO_ERROR clears it without taking a datagram that arrives meanwhile.
+            if ((flags & GuestPeek) == 0) {
+                int taken = 0;
+                socklen_t takenSize = sizeof(taken);
+                ::getsockopt(socket->value, SOL_SOCKET, SO_ERROR, &taken, &takenSize);
+            }
+            return Fail(error);
+        }
         if (DestinationFaults(buffer, static_cast<std::uint64_t>(pending))) {
             // A datagram that cannot be copied out is gone afterwards, as on FreeBSD; stream data stays.
             if (socket->type == 2 && (flags & GuestPeek) == 0) ::recvfrom(socket->value, probe.data(), probe.size(), NativeReceiveFlags(flags, socket->type) | MSG_DONTWAIT, nullptr, nullptr);
