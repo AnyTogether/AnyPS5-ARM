@@ -4666,23 +4666,58 @@ void EmitImageBvhIntersectRay(SpirvValueEmitContext& ctx, const IrValue& inst) {
             const auto physical = state.module.AllocateId();
             state.module.AddFunction(spv::OpFunctionCall, u64, physical, state.bdaProbeFunction, nodeAddress, bytes, pc);
             const auto mapped = both(op(spv::OpINotEqual, boolean, physical, BdaConstant(state, 0u)), op(spv::OpIEqual, boolean, op(spv::OpBitwiseAnd, u64, physical, BdaConstant(state, 3u)), BdaConstant(state, 0u)));
-            for (std::uint32_t first = 0; first < count; first += 4u) {
-                const auto quad = EmitValueIfElse(state, mapped, result4, [&] {
-                    std::array<std::uint32_t, 4> values{};
-                    for (std::uint32_t i = 0; i < 4u; ++i) {
-                        const auto pointer = state.module.AllocateId();
-                        state.module.AddFunction(spv::OpConvertUToPtr, TypePhysicalU32Pointer(state), pointer, op(spv::OpIAdd, u64, physical, BdaConstant(state, (first + i) * 4u)));
-                        values[i] = state.module.AllocateId();
-                        state.module.AddFunction(spv::OpLoad, u32, values[i], pointer, spv::MemoryAccessAlignedMask, 4u);
-                    }
-                    return compose(values);
-                }, [&] { return compose(EmitBdaDwordReads(ctx, inst, nodeAddress, first * 4u, 4u, true)); });
-                for (std::uint32_t i = 0; i < 4u; ++i) {
-                    const auto value = state.module.AllocateId();
-                    state.module.AddFunction(spv::OpCompositeExtract, u32, value, quad, i);
-                    dwords.push_back(value);
-                }
+            const auto directLabel = state.module.AllocateId();
+            const auto splitLabel = state.module.AllocateId();
+            const auto header = state.module.AllocateId();
+            const auto body = state.module.AllocateId();
+            const auto continuation = state.module.AllocateId();
+            const auto splitExit = state.module.AllocateId();
+            const auto merge = state.module.AllocateId();
+            const auto ids = [&] {
+                std::vector<std::uint32_t> values(count);
+                for (auto& value : values) value = state.module.AllocateId();
+                return values;
+            };
+            state.module.AddFunction(spv::OpSelectionMerge, merge, spv::SelectionControlMaskNone);
+            state.module.AddFunction(spv::OpBranchConditional, mapped, directLabel, splitLabel);
+            EmitLabel(state, directLabel);
+            const auto direct = ids();
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto pointer = state.module.AllocateId();
+                state.module.AddFunction(spv::OpConvertUToPtr, TypePhysicalU32Pointer(state), pointer, op(spv::OpIAdd, u64, physical, BdaConstant(state, i * 4u)));
+                state.module.AddFunction(spv::OpLoad, u32, direct[i], pointer, spv::MemoryAccessAlignedMask, 4u);
             }
+            state.module.AddFunction(spv::OpBranch, merge);
+
+            EmitLabel(state, splitLabel);
+            state.module.AddFunction(spv::OpBranch, header);
+            EmitLabel(state, header);
+            const auto quad = state.module.AllocateId();
+            const auto nextQuad = state.module.AllocateId();
+            const auto gathered = ids();
+            const auto nextGathered = ids();
+            state.module.AddFunction(spv::OpPhi, u32, quad, uint(0u), splitLabel, nextQuad, continuation);
+            for (std::uint32_t i = 0; i < count; ++i) state.module.AddFunction(spv::OpPhi, u32, gathered[i], uint(0u), splitLabel, nextGathered[i], continuation);
+            const auto more = op(spv::OpULessThan, boolean, quad, uint(count / 4u));
+            state.module.AddFunction(spv::OpLoopMerge, splitExit, continuation, spv::LoopControlDontUnrollMask);
+            state.module.AddFunction(spv::OpBranchConditional, more, body, splitExit);
+            EmitLabel(state, body);
+            const auto quadAddress = op(spv::OpIAdd, u64, nodeAddress, op(spv::OpShiftLeftLogical, u64, widen(quad), BdaConstant(state, 4u)));
+            const auto read = EmitBdaDwordReads(ctx, inst, quadAddress, 0u, 4u, true);
+            for (std::uint32_t first = 0; first < count; first += 4u) {
+                const auto current = op(spv::OpIEqual, boolean, quad, uint(first / 4u));
+                for (std::uint32_t i = 0; i < 4u; ++i) state.module.AddFunction(spv::OpSelect, u32, nextGathered[first + i], current, read[i], gathered[first + i]);
+            }
+            state.module.AddFunction(spv::OpBranch, continuation);
+            EmitLabel(state, continuation);
+            state.module.AddFunction(spv::OpIAdd, u32, nextQuad, quad, uint(1u));
+            state.module.AddFunction(spv::OpBranch, header);
+            EmitLabel(state, splitExit);
+            state.module.AddFunction(spv::OpBranch, merge);
+
+            EmitLabel(state, merge);
+            dwords = ids();
+            for (std::uint32_t i = 0; i < count; ++i) state.module.AddFunction(spv::OpPhi, u32, dwords[i], direct[i], directLabel, gathered[i], splitExit);
             return dwords;
         };
         const auto sub = [&](const std::array<std::uint32_t, 3>& a, const std::array<std::uint32_t, 3>& b) {
