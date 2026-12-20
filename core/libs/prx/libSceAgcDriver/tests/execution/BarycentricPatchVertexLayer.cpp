@@ -266,6 +266,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::uint8_t* memory, const VertexPro
         PixelPushLayout(vertexPush, target)
     };
     fragment.useCache = false;
+    fragment.graphics.emplace().emulateBarycentrics = true;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
     Require(pixelResult.barycentricEmulation.active && pixelResult.fragmentParameters.size() == 1 && pixelResult.fragmentParameters[0].perVertex, std::string(program.name) + ": v_interp_mov of P10 and P20 did not emulate per-vertex parameters");
     const auto patches = ShaderRecompiler::BuildBarycentricTessellationShaders(vertexResult, pixelResult, target, device.MaxFragmentInputComponents(), provoking.lastControl ? 2u : 0u);
