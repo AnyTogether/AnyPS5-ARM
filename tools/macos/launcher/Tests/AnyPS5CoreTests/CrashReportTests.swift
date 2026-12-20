@@ -80,6 +80,22 @@ final class CrashReportTests: XCTestCase {
                        "the engine's own line says more than the signal")
     }
 
+    func testAFailedAllocationIsNoReasonOnceTheGameEndedInOrder() {
+        let failed = "[gpu] vkAllocateMemory failed: VK_ERROR_OUT_OF_DEVICE_MEMORY\n"
+        let closed = "[exit] the game window was closed or the launcher asked the game to quit (code 0)\n"
+        XCTAssertNil(Diagnosis.read(session: failed + closed + "[gpu] host imports at shutdown: 623 live (2874.0 MiB)\n"))
+        XCTAssertEqual(Diagnosis.read(session: failed), .outOfMemory, "nothing says the game ended in order")
+        XCTAssertEqual(Diagnosis.read(session: failed + "[exit] the game called exit (code 1) from eboot+0x10\n"), .outOfMemory)
+        XCTAssertEqual(Diagnosis.read(session: "terminating due to uncaught exception of type std::runtime_error: out of memory\n" + closed), .outOfMemory,
+                       "the exception that stopped the engine stays the reason")
+    }
+
+    func testAModuleMacOSKeepsFromTheGameIsNotMissing() {
+        let start = "dyld[80584]: Library not loaded: @executable_path/app0/sce_module/libc.prx.guest.prx\n  Referenced from: <95C8> /Users/ada/Downloads/eboot\n  Reason: tried: '/Users/ada/Downloads/app0/sce_module/libc.prx.guest.prx' "
+        XCTAssertEqual(Diagnosis.read(session: start + "(file system sandbox blocked open()), '/usr/lib/libc.prx.guest.prx' (no such file, not in dyld cache)\n"), .folderBlocked("libc.prx.guest.prx"))
+        XCTAssertEqual(Diagnosis.read(session: start + "(no such file)\n"), .missingModule("libc.prx.guest.prx"))
+    }
+
     func testTheCrashReportIsTheOneOfThatProcess() throws {
         let reports = folder.appendingPathComponent("DiagnosticReports")
         try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)

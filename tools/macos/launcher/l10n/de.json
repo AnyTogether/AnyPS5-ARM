@@ -645,6 +645,7 @@
   "settingsFileFailed": "Dies ist keine AnyPS5-Einstellungsdatei",
   "stickModifier": "Langsame Bewegung",
   "diagnosisMissingModule": "Fehlendes Modul: %@. Das erneute Entsperren des Spiels könnte das Problem beheben.",
+  "diagnosisFolderBlocked": "macOS hat dem Spiel den Zugriff auf seinen eigenen Ordner verweigert. Erlaube ihn unter Systemeinstellungen → Datenschutz & Sicherheit → Dateien & Ordner oder verschiebe deinen Spieleordner aus Downloads, Schreibtisch oder Dokumente.",
   "diagnosisUnsupported": "Das Spiel hat eine Systemfunktion angefordert, die noch nicht unterstützt wird: %@",
   "diagnosisGpuLost": "Die GPU reagiert nicht mehr.",
   "diagnosisOutOfMemory": "Dem Spiel ist der Speicher ausgegangen.",

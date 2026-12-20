@@ -53,10 +53,11 @@ void noteAccess(const void* pointer, std::size_t bytes) {
 }
 
 constexpr std::uintptr_t GuestArenaOffset = GuestArena::GuestAddressOffset;
-constexpr std::uintptr_t DefaultAllocationStart = 0x0000000200000000ull + GuestArenaOffset;
 #ifdef __APPLE__
-constexpr std::uintptr_t ArenaStart = DefaultAllocationStart;
+constexpr std::uintptr_t DefaultAllocationStart = 0x0000008000000000ull + GuestArenaOffset;
+constexpr std::uintptr_t ArenaStart = 0x0000000200000000ull + GuestArenaOffset;
 #else
+constexpr std::uintptr_t DefaultAllocationStart = 0x0000000200000000ull + GuestArenaOffset;
 constexpr std::uintptr_t ArenaStart = GuestArenaOffset == 0 ? 0x10000ull : DefaultAllocationStart;
 #endif
 constexpr std::uintptr_t SystemReservedStart = 0x00000007FFFFC000ull + GuestArenaOffset;
@@ -432,6 +433,12 @@ private:
     }
 
     std::uintptr_t FindAtOrAbove(std::uintptr_t hint, std::size_t bytes, std::size_t alignment) {
+#ifdef __APPLE__
+        if (hint == 0) {
+            const auto high = FindAtOrAbove(DefaultAllocationStart, bytes, alignment);
+            return high != 0 || DefaultAllocationStart <= _base ? high : FindAtOrAbove(_base, bytes, alignment);
+        }
+#endif
         const auto first = hint == 0 ? DefaultAllocationStart : std::max(_base, hint);
         auto& prefixEnd = first >= DefaultAllocationStart ? _occupiedDefaultPrefixEnd : _occupiedPrefixEnd;
         std::uintptr_t candidate = alignUp(bytes == 0 ? first : std::max(prefixEnd, first), alignment);

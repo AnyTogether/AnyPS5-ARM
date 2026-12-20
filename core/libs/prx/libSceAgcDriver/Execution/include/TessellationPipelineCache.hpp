@@ -9,6 +9,10 @@ inline bool TessellationPipelineCacheUsable(VkDriverId driver) {
     return driver != VK_DRIVER_ID_MOLTENVK;
 }
 
+inline bool LargePipelineCacheUsable(VkDriverId driver) {
+    return driver != VK_DRIVER_ID_MOLTENVK;
+}
+
 }
 
 #endif

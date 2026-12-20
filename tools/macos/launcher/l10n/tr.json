@@ -645,6 +645,7 @@
   "settingsFileFailed": "Bu dosya bir AnyPS5 ayar dosyası değil",
   "stickModifier": "Yavaş hareket",
   "diagnosisMissingModule": "Eksik modül: %@. Kilidi yeniden açmak çözebilir.",
+  "diagnosisFolderBlocked": "macOS oyunun kendi klasörüne erişmesini engelledi. Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler'den izin ver ya da oyun klasörünü İndirilenler, Masaüstü veya Belgeler dışına taşı.",
   "diagnosisUnsupported": "Oyun henüz desteklenmeyen bir sistem fonksiyonu istedi: %@",
   "diagnosisGpuLost": "GPU ile bağlantı koptu.",
   "diagnosisOutOfMemory": "Bellek yetmedi.",

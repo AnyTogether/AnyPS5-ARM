@@ -856,7 +856,7 @@ std::vector<std::uint64_t> BoundGraphicsPrograms(const Submission& submission) {
 
 }
 
-void Driver::executeRewindTail(const Submission& stalled) {
+Submission Driver::rewindTail(const Submission& stalled) {
     PerformanceTimer timing("Driver.Rewind");
     static const bool ring = ReadSubmissionRingSettings();
     if (ring) PrepareSubmissionRing(stalled.queue);
@@ -927,7 +927,7 @@ void Driver::executeRewindTail(const Submission& stalled) {
     if (APS5_ENABLE_TIMING_LOG) tail.enqueuedAt = tail.dequeuedAt = tail.orderedAt = std::chrono::steady_clock::now();
     timing.Finish();
     retireLabelTakes(tail.queue, retiredTakes);
-    execute(tail);
+    return tail;
 }
 
 void Driver::SubmitFlip(const FlipInfo& info) {

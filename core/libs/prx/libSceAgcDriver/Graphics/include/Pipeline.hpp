@@ -3,9 +3,17 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
+#include <cstddef>
 #include <set>
 
 namespace AgcDriver::Graphics {
+
+constexpr std::size_t LargePipelineSpirvWords = 65536;
+constexpr std::size_t LargePipelineStackBytes = std::size_t{64} << 20u;
+
+inline VkPipelineCache PipelineCacheForSpirv(const Context& context, std::size_t words) {
+    return words > LargePipelineSpirvWords && !context.largePipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
+}
 
 struct VertexInputLayout;
 class CommandState;
@@ -187,6 +195,7 @@ void ValidateProvokingVertex(const Context& context, const State& state, std::sp
 // Whether a fragment stage reads flat or per-vertex inputs, so that the provoking vertex shows.
 bool ReadsProvokingVertex(std::span<const CompiledShader> shaders);
 bool BarycentricPatches(const State& state, std::span<const CompiledShader> shaders);
+bool StripPatches(const State& state, std::span<const CompiledShader> shaders);
 // Whether the device can draw through the barycentric tessellation patch stages: tessellation and
 // geometry shaders. Without geometry shaders (MoltenVK) the recompiler keeps host interpolation, as the
 // patch stages' separate ClipDistance outputs fail MoltenVK's shader conversion, and a last provoking
