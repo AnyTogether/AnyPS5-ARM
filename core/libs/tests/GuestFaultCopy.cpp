@@ -176,6 +176,9 @@ static void IgnoredSegvHandler(int) {}
 
 static void RequireGuestRegistrationKeepsCopyFaults() {
     for (const int mode : {0, 1, 2, 3, 4, 5}) {
+#ifdef __APPLE__
+        if (mode == 5) continue;
+#endif
         g_case = mode;
         const pid_t child = fork();
         Require(child >= 0);

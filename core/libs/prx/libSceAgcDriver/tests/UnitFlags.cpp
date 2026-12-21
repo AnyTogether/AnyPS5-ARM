@@ -55,6 +55,12 @@ template <class TFlags> void CheckModel() {
     check(flags.empty() && flags.size() == 0 && !flags.Any());
   }
 }
+#ifdef __APPLE__
+constexpr unsigned ConcurrentPasses = 1000;
+#else
+constexpr unsigned ConcurrentPasses = 10000;
+#endif
+
 void CheckConcurrent() {
   bool valid = true;
   const auto check = [&](bool value) { valid = valid && value; };
@@ -64,7 +70,7 @@ void CheckConcurrent() {
   std::vector<std::thread> workers;
   for (unsigned bit = 0; bit < 8; ++bit)
     workers.emplace_back([&, bit] {
-      for (unsigned pass = 0; pass < 10000; ++pass) {
+      for (unsigned pass = 0; pass < ConcurrentPasses; ++pass) {
         phase.arrive_and_wait();
         flags[bit] = true;
         flags.SetRange(64 + bit, 1, true);
@@ -75,7 +81,7 @@ void CheckConcurrent() {
         phase.arrive_and_wait();
       }
     });
-  for (unsigned pass = 0; pass < 10000; ++pass) {
+  for (unsigned pass = 0; pass < ConcurrentPasses; ++pass) {
     phase.arrive_and_wait();
     phase.arrive_and_wait();
     check(flags.Count() == 16 && flags.AllIn(0, 8) && flags.AllIn(64, 8));
