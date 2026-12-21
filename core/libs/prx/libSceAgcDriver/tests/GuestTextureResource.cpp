@@ -307,13 +307,7 @@ void RunGuestTextureResourceMessageTests() {
         for (const auto& words : descriptors) static_cast<void>(DecodeTextureResource(words));
     }
     const auto allocations = EndAllocationCount_nid_no_patch();
-    std::string perDescriptor;
-    for (const auto& words : descriptors) {
-        BeginAllocationCount_nid_no_patch();
-        for (std::uint32_t pass = 0; pass < 16; ++pass) static_cast<void>(DecodeTextureResource(words));
-        perDescriptor += " " + std::to_string(EndAllocationCount_nid_no_patch());
-    }
-    Require(allocations == 0, "a guest texture descriptor that decodes must build no failure message: 64 decodes allocated " + std::to_string(allocations) + " times (16 decodes each of linear, 1D array, volume, multisample:" + perDescriptor + ")");
+    Require(allocations == 0, "a guest texture descriptor that decodes must build no failure message: 64 decodes allocated " + std::to_string(allocations) + " times");
 #endif
 }
 
