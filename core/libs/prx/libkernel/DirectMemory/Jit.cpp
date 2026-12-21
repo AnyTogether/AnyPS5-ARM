@@ -3,6 +3,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -37,7 +39,6 @@
 #include <cstdio>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#include <stdexcept>
 #endif
 
 namespace {
@@ -49,6 +50,50 @@ constexpr int CpuProtection = CpuRead | CpuWrite | CpuExecute;
 
 int Granted(int protection) {
     return (protection & (CpuWrite | CpuExecute)) != 0 ? protection | CpuRead : protection;
+}
+
+struct PreserveErrno {
+    int saved = errno;
+    ~PreserveErrno() { errno = saved; }
+};
+
+std::uint64_t MaxBackingBytes() {
+#ifdef _WIN32
+    return static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+#else
+    return static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+#endif
+}
+
+bool PreservedGuestCopyIn(void* destination, const void* source, std::size_t bytes) {
+    const PreserveErrno preserve;
+    return GuestCopyIn_nid_no_patch(destination, source, bytes);
+}
+
+bool PreservedGuestCopyOut(void* destination, const void* source, std::size_t bytes) {
+    const PreserveErrno preserve;
+    return GuestCopyOut_nid_no_patch(destination, source, bytes);
+}
+
+bool PreservedGuestWritable(void* address, std::size_t bytes) {
+    const PreserveErrno preserve;
+    if (bytes == 0) return true;
+    const auto start = reinterpret_cast<std::uintptr_t>(address);
+    if (start == 0 || bytes > std::numeric_limits<std::uintptr_t>::max() - start) return false;
+    try {
+        const GuestArena::HostWrite guard(address, bytes);
+        return guard.Open() && GuestWritable_nid_no_patch(address, bytes);
+    } catch (...) {
+        if (bytes <= 8) {
+            try {
+                std::array<std::uint8_t, 8> probe{};
+                return PreservedGuestCopyIn(probe.data(), address, bytes) && PreservedGuestCopyOut(address, probe.data(), bytes);
+            } catch (...) {
+                return false;
+            }
+        }
+        return false;
+    }
 }
 
 int KernelError(int error) {
@@ -134,6 +179,7 @@ std::filesystem::path BackingPath() {
 }
 
 int CreateBacking(std::size_t bytes, int* descriptor, std::shared_ptr<JitObject>* object) {
+    if (static_cast<std::uint64_t>(bytes) > MaxBackingBytes()) return SCE_KERNEL_ERROR_ENOMEM;
     HANDLE file = CreateFileW(BackingPath().c_str(), GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "create JIT shared memory file");
@@ -198,15 +244,14 @@ int NativeProtection(int protection) {
 // Places the view as anonymous guest memory, then replaces its pages with an alias of the object's memory.
 // Rosetta keeps the translation of code it ran through a view after a store through another view, so code a JIT
 // rewrites in place after running it stays stale until the executable view's protection changes.
-int MapView(void** address, const JitObject& object, int protection) {
-    const std::size_t bytes = object.Bytes();
-    if (const int result = DoMapAnon(address, bytes, protection, 0)) return result;
+int MapView(void** address, const JitObject& object, int protection, std::size_t offset, std::size_t bytes, int flags, std::size_t alignment) {
+    if (const int result = DoMapAnon(address, bytes, protection, flags, alignment)) return result;
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(*address, bytes);
     auto view = reinterpret_cast<mach_vm_address_t>(*address);
     vm_prot_t current = VM_PROT_NONE;
     vm_prot_t maximum = VM_PROT_NONE;
     const kern_return_t remapped = mach_vm_remap(mach_task_self(), &view, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
-                                                 reinterpret_cast<mach_vm_address_t>(object.Memory()), FALSE, &current, &maximum, VM_INHERIT_SHARE);
+                                                 reinterpret_cast<mach_vm_address_t>(object.Memory()) + offset, FALSE, &current, &maximum, VM_INHERIT_SHARE);
     if (remapped != KERN_SUCCESS) {
         DoMunmap(*address, bytes);
         throw std::runtime_error(std::string("map JIT shared memory: mach_vm_remap failed: ") + mach_error_string(remapped));
@@ -262,6 +307,17 @@ bool IsJitSharedMemory(int descriptor) {
     return g_jitDescriptors.contains(descriptor);
 }
 
+#ifdef __APPLE__
+int MapJitSharedMemory(void** address, std::size_t bytes, int protection, int flags, int descriptor, std::uint64_t offset, std::size_t alignment) {
+    std::lock_guard lock(g_jitLock);
+    const auto found = g_jitDescriptors.find(descriptor);
+    if (found == g_jitDescriptors.end()) return SCE_KERNEL_ERROR_EBADF;
+    const auto& object = *found->second.object;
+    if (offset > object.Bytes() || bytes > object.Bytes() - offset) return SCE_KERNEL_ERROR_EINVAL;
+    return MapView(address, object, protection, static_cast<std::size_t>(offset), bytes, flags, alignment);
+}
+#endif
+
 void DuplicateJitSharedMemory(int from, int to) {
     if (from == to) return;
     std::lock_guard lock(g_jitLock);
@@ -273,8 +329,11 @@ void DuplicateJitSharedMemory(int from, int to) {
 extern "C" {
 
 int APS5_VABI sceKernelJitCreateSharedMemory(const char* name, std::size_t len, int maxProt, int* fdOut) {
+    const PreserveErrno preserve;
     static_cast<void>(name);
     if (fdOut == nullptr || len == 0 || (len & (PS5_PAGE_SIZE - 1)) != 0 || (maxProt & ~CpuProtection) != 0) return SCE_KERNEL_ERROR_EINVAL;
+    if (static_cast<std::uint64_t>(len) > MaxBackingBytes()) return SCE_KERNEL_ERROR_ENOMEM;
+    if (!PreservedGuestWritable(fdOut, sizeof(*fdOut))) return SCE_KERNEL_ERROR_EFAULT;
     int descriptor = -1;
     std::shared_ptr<JitObject> object;
     if (const int result = CreateBacking(len, &descriptor, &object)) return result;
@@ -282,7 +341,8 @@ int APS5_VABI sceKernelJitCreateSharedMemory(const char* name, std::size_t len, 
         std::lock_guard lock(g_jitLock);
         g_jitDescriptors.insert_or_assign(descriptor, JitDescriptor{std::move(object), maxProt});
     }
-    if (!GuestCopyOut_nid_no_patch(fdOut, &descriptor, sizeof(descriptor))) {
+    if (!PreservedGuestCopyOut(fdOut, &descriptor, sizeof(descriptor))) {
+        const PreserveErrno preserve;
         close_nid_postfix(descriptor);
         return SCE_KERNEL_ERROR_EFAULT;
     }
@@ -290,6 +350,7 @@ int APS5_VABI sceKernelJitCreateSharedMemory(const char* name, std::size_t len, 
 }
 
 int APS5_VABI sceKernelJitCreateAliasOfSharedMemory(int fd, int maxProt, int* fdOut) {
+    const PreserveErrno preserve;
     if (fdOut == nullptr || (maxProt & ~CpuProtection) != 0) return SCE_KERNEL_ERROR_EINVAL;
     int alias = -1;
     {
@@ -297,11 +358,13 @@ int APS5_VABI sceKernelJitCreateAliasOfSharedMemory(int fd, int maxProt, int* fd
         const auto source = g_jitDescriptors.find(fd);
         if (source == g_jitDescriptors.end()) return SCE_KERNEL_ERROR_EBADF;
         if ((Granted(maxProt) & ~Granted(source->second.maxProtection)) != 0) return SCE_KERNEL_ERROR_EACCES;
+        if (!PreservedGuestWritable(fdOut, sizeof(*fdOut))) return SCE_KERNEL_ERROR_EFAULT;
         alias = DuplicateDescriptor(fd);
         if (alias < 0) return HostFailure("duplicate JIT shared memory descriptor", errno);
         g_jitDescriptors.insert_or_assign(alias, JitDescriptor{source->second.object, maxProt});
     }
-    if (!GuestCopyOut_nid_no_patch(fdOut, &alias, sizeof(alias))) {
+    if (!PreservedGuestCopyOut(fdOut, &alias, sizeof(alias))) {
+        const PreserveErrno preserve;
         close_nid_postfix(alias);
         return SCE_KERNEL_ERROR_EFAULT;
     }
@@ -309,28 +372,31 @@ int APS5_VABI sceKernelJitCreateAliasOfSharedMemory(int fd, int maxProt, int* fd
 }
 
 int APS5_VABI sceKernelJitMapSharedMemory(int fd, int prot, void** startOut) {
+    const PreserveErrno preserve;
     if (startOut == nullptr || (prot & ~CpuProtection) != 0) return SCE_KERNEL_ERROR_EINVAL;
     void* address = nullptr;
-    if (!GuestCopyIn_nid_no_patch(&address, startOut, sizeof(address))) return SCE_KERNEL_ERROR_EFAULT;
+    if (!PreservedGuestCopyIn(&address, startOut, sizeof(address))) return SCE_KERNEL_ERROR_EFAULT;
     std::size_t bytes = 0;
     {
         std::lock_guard lock(g_jitLock);
         const auto found = g_jitDescriptors.find(fd);
         if (found == g_jitDescriptors.end()) return SCE_KERNEL_ERROR_EBADF;
         if ((Granted(prot) & ~Granted(found->second.maxProtection)) != 0) return SCE_KERNEL_ERROR_EACCES;
+        if (!PreservedGuestWritable(startOut, sizeof(*startOut))) return SCE_KERNEL_ERROR_EFAULT;
         const auto& object = *found->second.object;
         std::uintptr_t arenaBase = 0;
         std::size_t arenaBytes = 0;
         GuestArena::GuestArenaRange_nid_postfix(&arenaBase, &arenaBytes);
         if (arenaBytes != 0 && reinterpret_cast<std::uintptr_t>(address) - arenaBase >= arenaBytes) address = nullptr;
 #ifdef __APPLE__
-        if (const int result = MapView(&address, object, prot)) return result;
+        if (const int result = MapView(&address, object, prot, 0, object.Bytes(), 0, PS5_PAGE_SIZE)) return result;
 #else
         if (const int result = DoMapShared(&address, object.Bytes(), prot, object.Host(fd))) return result;
 #endif
         bytes = object.Bytes();
     }
-    if (!GuestCopyOut_nid_no_patch(startOut, &address, sizeof(address))) {
+    if (!PreservedGuestCopyOut(startOut, &address, sizeof(address))) {
+        const PreserveErrno preserve;
         sceKernelMunmap(reinterpret_cast<std::uint64_t>(address), bytes);
         return SCE_KERNEL_ERROR_EFAULT;
     }

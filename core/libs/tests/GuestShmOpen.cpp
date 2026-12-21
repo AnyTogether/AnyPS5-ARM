@@ -130,8 +130,6 @@ int main() {
     Require(pread_nid_postfix(first, &last, 1, 0x3fff) == 1 && last == 0);
     Require(pread_nid_postfix(first, &last, 1, 0x4000) == 0);
     Require(pread_nid_postfix(second, back, sizeof(back), 0) == 0);
-#ifndef __APPLE__
-    // macOS maps no shared guest file views (file-backed guest mmap is Linux and Windows only).
     auto* view = static_cast<volatile char*>(mmap_nid_postfix(nullptr, 0x4000, 3, 0x1, first, 0));
     Require(view != reinterpret_cast<void*>(static_cast<std::uintptr_t>(-1)));
     Require(view[0x1000] == 'a' && view[0x3fff] == 0);
@@ -146,13 +144,10 @@ int main() {
     std::memcpy(&function, &executable, sizeof(function));
     Require(function() == 42);
     Require(munmap_nid_postfix(executable, 0x4000) == 0);
-#endif
 #ifdef __linux__
     // A shared-memory write does not grow the object; macOS and Windows back it with a temporary file.
     Require(pwrite_nid_disambig1_nid_postfix(third, text, sizeof(text), 0) == 0);
 #endif
-#ifndef __APPLE__
-    // The private views read the 'm' written through the shared view above.
     const unsigned char privateCode[] = {0xb8, 0x07, 0, 0, 0, 0xc3};
     Require(pwrite_nid_disambig1_nid_postfix(first, privateCode, sizeof(privateCode), 0x3000) == static_cast<std::int64_t>(sizeof(privateCode)));
     auto* copy = static_cast<volatile char*>(mmap_nid_postfix(nullptr, 0x4000, 3, 0x2, first, 0));
@@ -172,7 +167,6 @@ int main() {
     std::memcpy(&privateFunction, &privateEntry, sizeof(privateFunction));
     Require(privateFunction() == 7);
     Require(munmap_nid_postfix(privateExecutable, 0x4000) == 0);
-#endif
     Require(ftruncate_nid_postfix(third, 0x4000) == 0);
     Require(pwrite_nid_disambig1_nid_postfix(third, text, sizeof(text), 0) == static_cast<std::int64_t>(sizeof(text)));
     VnodeCalls(first);

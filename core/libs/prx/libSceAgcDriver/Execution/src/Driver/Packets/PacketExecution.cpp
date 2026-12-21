@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Synchronization/LabelLedger.hpp"
 #include "ThreadOwned.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadScratch.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Diagnostics.hpp"
@@ -205,33 +206,48 @@ void Driver::timed(double WorkerProfile::*bucket, TWork&& work) {
         profile.reported = end;
         AgcDriver::ProfilePrint_nid_no_patch( "[gpu] worker at %.0f s: dispatch %.1f s, draw %.1f s, wait %.1f s\n", std::chrono::duration<double>(end - profile.start).count(), profile.dispatchMs / 1000, profile.drawMs / 1000, profile.waitMs / 1000);
     }
-    if (report && bucket != &WorkerProfile::waitMs) PerformanceCounters::AddDriverNanoseconds(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count()));
+    if (bucket == &WorkerProfile::waitMs) return;
+    const auto nanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count());
+    PerformanceCounters::AddDriverNanoseconds(nanoseconds);
+    PerformanceCounters::AddPacketNanoseconds(bucket == &WorkerProfile::drawMs, nanoseconds);
 }
 
+struct Driver::FlipHold {
+    Driver& driver;
+    std::uint32_t queue;
+    bool held;
+    bool working;
+    std::shared_ptr<FlipWork> work;
+    void Release() {
+        if (!held) return;
+        held = false;
+        driver.releaseFlipHold();
+    }
+    void Finish() {
+        if (!working) return;
+        const auto workSerial = driver.submitFlipWork(queue, SubmitCause::EndOfSubmission);
+        working = false;
+        driver.finishFlipWork(work, workSerial);
+    }
+    ~FlipHold() {
+        Release();
+        if (working) driver.finishFlipWork(work, 0);
+    }
+};
+
 void Driver::execute(Submission& submission) {
+    FlipHold flipHold{*this, submission.queue, submission.holdsFlip, submission.holdsFlip, submission.flipWork};
+    if (!executeSegment(submission, flipHold)) return;
+    Submission segment = rewindTail(submission);
+    for (;;) {
+        FlipHold none{*this, segment.queue, segment.holdsFlip, segment.holdsFlip, segment.flipWork};
+        if (!executeSegment(segment, none)) return;
+        segment = rewindTail(segment);
+    }
+}
+
+bool Driver::executeSegment(Submission& submission, FlipHold& flipHold) {
     auto* submissionTiming = includeTimingSubmission(submission, true);
-    struct FlipHold {
-        Driver& driver;
-        std::uint32_t queue;
-        bool held;
-        bool working;
-        std::shared_ptr<FlipWork> work;
-        void Release() {
-            if (!held) return;
-            held = false;
-            driver.releaseFlipHold();
-        }
-        void Finish() {
-            if (!working) return;
-            const auto workSerial = driver.submitFlipWork(queue);
-            working = false;
-            driver.finishFlipWork(work, workSerial);
-        }
-        ~FlipHold() {
-            Release();
-            if (working) driver.finishFlipWork(work, 0);
-        }
-    } flipHold{*this, submission.queue, submission.holdsFlip, submission.holdsFlip, submission.flipWork};
     const bool pipelined = submission.queue == 0 && DrawPipeline::Depth() != 0;
     static const bool orderedWaits = std::getenv("APS5_PIPELINE_DRAIN_LABELS") == nullptr;
     DrawPipeline::Active() = pipelined;
@@ -272,7 +288,7 @@ void Driver::execute(Submission& submission) {
             ++costs.suspendsSkipped;
         }
         resetGraphics = true;
-        return;
+        return false;
     }
     QueueState* state = nullptr;
     {
@@ -395,6 +411,7 @@ void Driver::execute(Submission& submission) {
         if (submission.queue != 0 && Graphics::Recorder::DispatchOverlapEnabled()) noteRingPacket(submission.queue, submission.serial, opcode, header);
         PerformanceTimer timing("Driver.Packet");
         if (!predicated) noteLabelIssue(packet, submission.queue);
+        if (!predicated && LabelLedgerEnabled()) LedgerReached(submission.queue, submission.serial, cursor, packet);
         if (pipelined && !predicated && header != FlipPacketHeader && header != RenderingWaitPacketHeader && !submission.flips.contains(cursor) && (enqueueLabelPacket(packet, opcode, submission.queue, releaseInterrupt(packet, opcode, false)) || enqueueDmaPacket(packet, opcode, submission.queue, queue) || enqueueConstantRamDump(packet, opcode, submission.queue, queue) || enqueueSampleDumpPacket(packet, opcode, submission.queue, queue.sampleDumpBlocks))) {
             traceLabel(packet, submission.queue);
             recent.Record(cursor);
@@ -413,7 +430,9 @@ void Driver::execute(Submission& submission) {
                 cursor = nextCursor;
                 continue;
             }
-            if (!DrawPipeline::Queue0().Overlaps(awaited, awaitedBytes) && Pm4::WaitSatisfiedUnchecked(packet) && !OwnStoreRejects(packet, awaited, awaitedBytes, submission.queue)) {
+            const bool queuedWrite = DrawPipeline::Queue0().Overlaps(awaited, awaitedBytes);
+            if (!queuedWrite) GuestMemory::CheckRange(reinterpret_cast<const void*>(awaited), awaitedBytes, awaitedBytes);
+            if (!queuedWrite && Pm4::WaitSatisfiedUnchecked(packet) && !OwnStoreRejects(packet, awaited, awaitedBytes, submission.queue)) {
                 bumpWaitEpoch(awaited, awaitedBytes, storeOrderingSince(packet, awaited, awaitedBytes, submission.received, submission.queue));
                 ++waitOutcomes().atEntry;
                 gateOpened() = true;
@@ -472,6 +491,7 @@ void Driver::execute(Submission& submission) {
                 continue;
             }
             noteLabelIssue(packet, submission.queue);
+            if (LabelLedgerEnabled()) LedgerReached(submission.queue, submission.serial, cursor, packet);
         }
         if (opcode == 0x3f) {
             cursor = nextCursor;
@@ -539,8 +559,7 @@ void Driver::execute(Submission& submission) {
         } else if (submission.flips.contains(cursor)) {
             if (opcode == 0x49) {
                 if (!wroteOnGpu) {
-                    Pm4::Execute(packet, queue);
-                    if (const auto label = Pm4::DecodeLabelWrite(packet)) noteLabelStore(label->address, label->Bytes(), ++eventSerial, submission.queue);
+                    if (const auto label = Pm4::ExecuteReleaseMem(packet)) noteLabelStore(label->address, label->Bytes(), ++eventSerial, submission.queue);
                 }
             }
             if (deviceUse.owns_lock()) deviceUse.unlock();
@@ -592,6 +611,7 @@ void Driver::execute(Submission& submission) {
                 ~FlipReadying() { driver.endFlipReady(handle); }
             } readying(*this, submission.flipHandles.at(cursor));
             flipHold.Release();
+            if (LabelLedgerEnabled()) LedgerFlip("flip reached queue 0x%x serial %llu +0x%zx", submission.queue, static_cast<unsigned long long>(submission.serial), cursor);
             submission.flips.at(cursor)->GpuReady(frame);
         } else if (opcode == 0x15 || opcode == 0x16) {
             packetCounters.CountDispatch();
@@ -747,11 +767,13 @@ void Driver::execute(Submission& submission) {
                         }
                         Pm4::ExecuteIndirectRegisters(packet, current, queue, skipInvalid);
                     }
+                } else if (opcode == 0x49) {
+                    if (const auto label = Pm4::ExecuteReleaseMem(packet)) noteLabelStore(label->address, label->Bytes(), ++eventSerial, submission.queue);
                 } else {
                     Pm4::Execute(packet, queue);
-                }
-                if (opcode == 0x49 || opcode == 0x37) {
-                    if (const auto label = Pm4::DecodeLabelWrite(packet)) noteLabelStore(label->address, label->Bytes(), ++eventSerial, submission.queue);
+                    if (opcode == 0x37) {
+                        if (const auto label = Pm4::DecodeLabelWrite(packet)) noteLabelStore(label->address, label->Bytes(), ++eventSerial, submission.queue);
+                    }
                 }
             }
             if (endOfPipeInterrupt && !interruptDeferred) deliverGuestEopInterrupt(submission.queue, packet[7] & 0x0fffffffu);
@@ -768,25 +790,26 @@ void Driver::execute(Submission& submission) {
         PerformanceTimer finisherWait("Driver.FinisherDrain");
         DrawFinisher::Get().Drain();
     }
-    PerformanceContext endContext(submission.queue == 0 ? frameTiming() : FrameTiming::Async());
+    auto* const endTimingFrame = submission.queue == 0 ? frameTiming() : FrameTiming::Async();
+    const auto endTimingOwner = submission.queue == 0 ? pendingFrameTiming : nullptr;
+    PerformanceContext endContext(endTimingFrame);
     PerformanceTimer endTiming("Driver.EndSubmission");
     static const bool submitAtEnd = std::getenv("APS5_SUBMIT_AT_END") != nullptr;
     if (pipelined && orderedCompletion && deferredLabels().labels.empty()) {
         if (submission.rewindTail == nullptr) {
             flipHold.working = false;
             deferCompletion(submission);
-            return;
+            return false;
         }
         if ((std::atomic_ref<std::uint32_t>(*const_cast<std::uint32_t*>(submission.rewindTail - 1)).load(std::memory_order_acquire) & 0x80000000u) != 0) {
             const bool holdsFlip = std::exchange(flipHold.working, false);
             DrawPipeline::Queue0().Enqueue(DrawPipeline::CommitKind::SubmitEnd, [this, holdsFlip, flipWork = submission.flipWork, progress = submission.progress] {
-                if (holdsFlip) finishFlipWork(flipWork, submitFlipWork(0));
-                else submitOpenWork(progress);
+                if (holdsFlip) finishFlipWork(flipWork, submitFlipWork(0, SubmitCause::OpenWork));
+                else submitOpenWork(progress, SubmitCause::OpenWork);
                 wakeQueueZeroForCompletions();
             }, {});
             endTiming.Finish();
-            executeRewindTail(submission);
-            return;
+            return true;
         }
     }
     if (pipelined) DrawPipeline::Queue0().Drain(DrawPipeline::DrainReason::Submission, 0x100, "end");
@@ -795,7 +818,7 @@ void Driver::execute(Submission& submission) {
         if (!submitAtEnd && submission.rewindTail == nullptr && submission.queue == 0 && workerQueued() != nullptr && workerQueued()->load(std::memory_order_acquire) != 0) {
             ++costs.endSkipped;
             flipHold.Finish();
-            return;
+            return false;
         }
         ++costs.endSubmits;
         GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::End);
@@ -803,14 +826,14 @@ void Driver::execute(Submission& submission) {
         const auto localDevice = device.Load();
 
         recordDeferredLabels(localDevice.get(), submission.queue);
+        const PerformanceTrace::SubmitCauseScope cause(SubmitCause::EndOfSubmission);
         if (localDevice != nullptr) localDevice->SubmitRecorded(submission.queue == 0);
     }
     flipHold.Finish();
     endTiming.Finish();
-    if (submission.rewindTail != nullptr) {
-        if (submission.progress) submitOpenWork(submission.progress);
-        executeRewindTail(submission);
-    }
+    if (submission.rewindTail == nullptr) return false;
+    if (submission.progress) submitOpenWork(submission.progress, SubmitCause::OpenWork);
+    return true;
 }
 
 }

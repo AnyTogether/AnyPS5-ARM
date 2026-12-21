@@ -1,4 +1,6 @@
 #include "SpirvBackend/SpirvOptimizer.hpp"
+#include "SpirvBackend/SpirvPhiPacking.hpp"
+#include "SpirvBackend/SpirvValueSpilling.hpp"
 #include "SpirvBackend/SpirvSpecialization.hpp"
 #include <spirv-tools/libspirv.hpp>
 #include <spirv/unified1/spirv.hpp>
@@ -244,6 +246,157 @@ OpFunctionEnd
         } catch (const std::exception& error) {
             check(false, std::string("specialized selection exit: ") + error.what());
         }
+    }
+}
+
+void testSpecializedStructuredSwitchAndSameTargetBranch() {
+    for (const int mode : {0, 1, 2}) {
+        const std::string branch = mode == 0 ? "OpSwitch %zero %body 1 %dead\n" : mode == 1 ? "OpSwitch %lane %body\n" : "OpBranchConditional %condition %body %body\n";
+        const std::string deadBlock = mode == 0 ? "%dead = OpLabel\nOpStore %output %zero\nOpBranch %exit\n" : "";
+        const std::string source = std::string(R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %index
+OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %index BuiltIn LocalInvocationIndex
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%input = OpTypePointer Input %uint
+%private = OpTypePointer Private %uint
+%function = OpTypeFunction %void
+%zero = OpConstant %uint 0
+%index = OpVariable %input Input
+%output = OpVariable %private Private
+%main = OpFunction %void None %function
+%entry = OpLabel
+%lane = OpLoad %uint %index
+%condition = OpIEqual %bool %lane %zero
+OpSelectionMerge %exit None
+)") + branch + R"(%body = OpLabel
+OpSelectionMerge %join None
+OpBranchConditional %condition %write %join
+%write = OpLabel
+OpStore %output %lane
+OpBranch %join
+%join = OpLabel
+OpBranch %exit
+)" + deadBlock + R"(%exit = OpLabel
+OpReturn
+OpFunctionEnd
+)";
+        const std::string label = mode == 0 ? "constant switch with inner selection" : mode == 1 ? "0-case switch with inner selection" : "same-target conditional branch";
+        try {
+            const auto words = assemble(source);
+            static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(words, Vulkan11, Spirv13, false, false));
+            const auto specialized = ShaderRecompiler::SpecializeSpirv(words);
+            static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(specialized, Vulkan11, Spirv13, false, false));
+            check(opcodeCount(specialized, spv::OpSwitch) == 0u, label + ": specialization retained the outer switch");
+            check(opcodeCount(specialized, spv::OpSelectionMerge) == 1u, label + ": specialization retained the outer selection merge");
+            check(opcodeCount(specialized, spv::OpBranchConditional) == 1u, label + ": specialization retained the redundant branch");
+            check(opcodeCount(specialized, spv::OpStore) == 1u, label + ": specialization kept the dead store");
+            check(opcodeCount(specialized, spv::OpLabel) == 3u, label + ": single-predecessor blocks did not merge");
+            check(ShaderRecompiler::SpecializeSpirv(specialized) == specialized, label + ": specialization is not stable");
+        } catch (const std::exception& error) {
+            check(false, label + ": " + error.what());
+        }
+    }
+}
+
+void testSpecializedEarlyReturnNestedSelection() {
+    for (const int mode : {0, 1, 2}) {
+        const std::string branch = mode == 0 ? "OpSwitch %zero %body 1 %dead\n" : mode == 1 ? "OpSwitch %lane %body\n" : "OpBranchConditional %condition %body %body\n";
+        const std::string deadBlock = mode == 0 ? "%dead = OpLabel\nOpStore %output %zero\nOpBranch %exit\n" : "";
+        const std::string source = std::string(R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %index
+OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %index BuiltIn LocalInvocationIndex
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%input = OpTypePointer Input %uint
+%private = OpTypePointer Private %uint
+%function = OpTypeFunction %void
+%zero = OpConstant %uint 0
+%index = OpVariable %input Input
+%output = OpVariable %private Private
+%main = OpFunction %void None %function
+%entry = OpLabel
+%lane = OpLoad %uint %index
+%condition = OpIEqual %bool %lane %zero
+OpSelectionMerge %exit None
+)") + branch + R"(%body = OpLabel
+OpSelectionMerge %join None
+OpBranchConditional %condition %early %join
+%early = OpLabel
+OpStore %output %lane
+OpReturn
+%join = OpLabel
+OpBranch %exit
+)" + deadBlock + R"(%exit = OpLabel
+OpReturn
+OpFunctionEnd
+)";
+        const std::string label = mode == 0 ? "constant switch with early-return inner selection" : mode == 1 ? "0-case switch with early-return inner selection" : "same-target branch with early-return inner selection";
+        try {
+            const auto words = assemble(source);
+            static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(words, Vulkan11, Spirv13, false, false));
+            const auto specialized = ShaderRecompiler::SpecializeSpirv(words);
+            static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(specialized, Vulkan11, Spirv13, false, false));
+            check(opcodeCount(specialized, spv::OpSelectionMerge) == 2u, label + ": specialization dropped the outer selection merge");
+            check(opcodeCount(specialized, spv::OpSwitch) == (mode == 2 ? 0u : 1u), label + ": specialization altered outer switch count");
+            check(opcodeCount(specialized, spv::OpBranchConditional) == (mode == 2 ? 2u : 1u), label + ": specialization altered branch count");
+            check(opcodeCount(specialized, spv::OpStore) == 1u, label + ": specialization kept the dead store");
+            check(opcodeCount(specialized, spv::OpLabel) == 5u, label + ": unexpected block count after preserving outer merge");
+            check(opcodeCount(specialized, spv::OpReturn) == 2u, label + ": early return was not preserved");
+            check(ShaderRecompiler::SpecializeSpirv(specialized) == specialized, label + ": specialization is not stable");
+        } catch (const std::exception& error) {
+            check(false, label + ": " + error.what());
+        }
+    }
+}
+
+void testSpecializedTrampolineChainCollapses() {
+    const std::string source = R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %index
+OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %index BuiltIn LocalInvocationIndex
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%input = OpTypePointer Input %uint
+%private = OpTypePointer Private %uint
+%function = OpTypeFunction %void
+%one = OpConstant %uint 1
+%index = OpVariable %input Input
+%output = OpVariable %private Private
+%main = OpFunction %void None %function
+%entry = OpLabel
+%lane = OpLoad %uint %index
+OpBranch %t1
+%t1 = OpLabel
+OpBranch %t2
+%t2 = OpLabel
+OpBranch %t3
+%t3 = OpLabel
+%sum = OpIAdd %uint %lane %one
+OpBranch %done
+%done = OpLabel
+OpStore %output %sum
+OpReturn
+OpFunctionEnd
+)";
+    try {
+        const auto words = assemble(source);
+        static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(words, Vulkan11, Spirv13, false, false));
+        const auto specialized = ShaderRecompiler::SpecializeSpirv(words);
+        static_cast<void>(ShaderRecompiler::ValidateAndOptimizeSpirv(specialized, Vulkan11, Spirv13, false, false));
+        check(opcodeCount(specialized, spv::OpLabel) == 1u, "trampoline chain did not collapse to one block");
+        check(opcodeCount(specialized, spv::OpBranch) == 0u, "trampoline chain retained empty branches");
+        check(opcodeCount(specialized, spv::OpStore) == 1u, "trampoline chain lost its store");
+        check(ShaderRecompiler::SpecializeSpirv(specialized) == specialized, "trampoline chain specialization is not stable");
+    } catch (const std::exception& error) {
+        check(false, std::string("trampoline chain: ") + error.what());
     }
 }
 
@@ -1032,9 +1185,226 @@ void testSpecializedPrivateCompositeTableLoad() {
     }
 }
 
+void testScalarPhisArePacked() {
+    const std::string head = R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%pair = OpTypeVector %uint 2
+%true = OpConstantTrue %bool
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%four = OpConstant %uint 4
+%half = OpConstant %float 0.5
+%main = OpFunction %void None %function
+%entry = OpLabel
+OpBranch %loop
+%loop = OpLabel
+)";
+    const std::string tail = R"(OpLoopMerge %exit %continue None
+OpBranchConditional %more %body %exit
+%body = OpLabel
+OpSelectionMerge %join None
+OpBranchConditional %true %left %join
+%left = OpLabel
+%sum = OpIAdd %uint %a %b
+OpBranch %join
+%join = OpLabel
+%x = OpPhi %uint %sum %left %a %body
+%y = OpPhi %uint %b %left %e %body
+OpBranch %continue
+%continue = OpLabel
+%next = OpIAdd %uint %x %one
+OpBranch %loop
+%exit = OpLabel
+OpReturn
+OpFunctionEnd
+)";
+    const std::string phis = R"(%a = OpPhi %uint %zero %entry %next %continue
+%b = OpPhi %uint %zero %entry %a %continue
+%f = OpPhi %float %half %entry %f %continue
+%c = OpPhi %uint %one %entry %b %continue
+%d = OpPhi %uint %zero %entry %y %continue
+%e = OpPhi %uint %one %entry %d %continue
+%more = OpULessThan %bool %a %four
+)";
+    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_1);
+    const auto input = assemble(head + phis + tail);
+    check(validator.Validate(input), "phi packing: invalid test input");
+    const auto output = ShaderRecompiler::PackScalarPhis(input);
+    check(validator.Validate(output), "phi packing: returned invalid SPIR-V");
+    check(opcodeCount(input, spv::OpPhi) == 8u && opcodeCount(output, spv::OpPhi) == 4u, "phi packing: scalar phis of one type were not packed by four");
+    check(opcodeCount(output, spv::OpTypeVector) == 2u, "phi packing: an existing vector type was declared again");
+    check(opcodeCount(output, spv::OpCompositeConstruct) == 4u, "phi packing: a predecessor does not build each packed value once");
+    std::map<std::uint32_t, std::vector<std::uint32_t>> extracts;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> constructs;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> packed;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> expected;
+    const auto visit = [](const std::vector<std::uint32_t>& words, spv::Op opcode, std::map<std::uint32_t, std::vector<std::uint32_t>>& found) {
+        for (std::size_t offset = 5; offset < words.size(); offset += words[offset] >> spv::WordCountShift) {
+            if ((words[offset] & spv::OpCodeMask) == static_cast<std::uint32_t>(opcode)) found[words[offset + 2u]] = {words.begin() + offset + 3u, words.begin() + offset + (words[offset] >> spv::WordCountShift)};
+        }
+    };
+    visit(output, spv::OpCompositeExtract, extracts);
+    visit(output, spv::OpCompositeConstruct, constructs);
+    visit(output, spv::OpPhi, packed);
+    visit(input, spv::OpPhi, expected);
+    for (const auto& [id, incoming] : expected) {
+        const auto extract = extracts.find(id);
+        if (extract == extracts.end()) {
+            check(packed.contains(id) && packed.at(id) == incoming, "phi packing: a lone phi changed");
+            continue;
+        }
+        const auto& edges = packed.at(extract->second.at(0));
+        check(edges.size() == incoming.size(), "phi packing: a packed phi lost a predecessor");
+        for (std::size_t edge = 0; edge + 1u < edges.size() && edge + 1u < incoming.size(); edge += 2u) {
+            check(edges[edge + 1u] == incoming[edge + 1u] && constructs.at(edges[edge]).at(extract->second.at(1)) == incoming[edge], "phi packing: a component has another phi's value");
+        }
+    }
+    check(ShaderRecompiler::PackScalarPhis(output) == output, "phi packing: a packed module changed again");
 }
 
-int main() {
+void testValueSpilling() {
+    const auto program = [](const std::string& interface, const std::string& variable) {
+        return R"(OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main")" + interface + R"(
+OpExecutionMode %main LocalSize 4 1 1
+)" + variable + R"(%void = OpTypeVoid
+%function = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%uvec3 = OpTypeVector %uint 3
+%input = OpTypePointer Input %uvec3
+%private = OpTypePointer Private %uint
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%four = OpConstant %uint 4
+)" + (interface.empty() ? "" : "%id = OpVariable %input Input\n") + R"(%source = OpVariable %private Private
+%main = OpFunction %void None %function
+%entry = OpLabel
+%a = OpLoad %uint %source
+%b = OpIAdd %uint %a %one
+%c = OpIMul %uint %a %b
+%f = OpConvertUToF %float %c
+OpBranch %loop
+%loop = OpLabel
+%n = OpPhi %uint %zero %entry %next %continue
+%p = OpPhi %uint %a %entry %q %continue
+%q = OpPhi %uint %b %entry %m %continue
+%more = OpULessThan %bool %n %four
+OpLoopMerge %exit %continue None
+OpBranchConditional %more %body %exit
+%body = OpLabel
+%selector = OpIAdd %uint %n %p
+OpSelectionMerge %join None
+OpSwitch %selector %other 1 %first
+%first = OpLabel
+OpBranch %join
+%other = OpLabel
+%sum = OpIAdd %uint %p %q
+OpBranch %join
+%join = OpLabel
+%m = OpPhi %uint %a %first %sum %other
+OpBranch %continue
+%continue = OpLabel
+%next = OpIAdd %uint %n %one
+OpBranch %loop
+%exit = OpLabel
+%g = OpConvertFToU %uint %f
+%r = OpIAdd %uint %g %q
+%s = OpIAdd %uint %r %c
+OpStore %source %s
+OpReturn
+OpFunctionEnd
+)";
+    };
+    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_1);
+    const auto input = assemble(program(" %id", "OpDecorate %id BuiltIn LocalInvocationId\n"));
+    check(validator.Validate(input), "value spilling: invalid test input");
+    check(ShaderRecompiler::SpillLongLivedValues(input, 64u) == input, "value spilling: a module with few live values changed");
+    std::size_t previous = 0u;
+    for (const std::size_t limit : {4u, 2u, 1u, 0u}) {
+        const auto output = ShaderRecompiler::SpillLongLivedValues(input, limit);
+        check(validator.Validate(output), "value spilling: returned invalid SPIR-V");
+        const auto stores = opcodeCount(output, spv::OpStore);
+        check(stores > 1u && stores >= previous, "value spilling: a lower limit did not move more values to memory");
+        check(opcodeCount(output, spv::OpPhi) == opcodeCount(input, spv::OpPhi), "value spilling: a phi was lost");
+        previous = stores;
+    }
+    const auto unindexed = assemble(program("", ""));
+    check(validator.Validate(unindexed), "value spilling: invalid test input without an invocation id");
+    check(ShaderRecompiler::SpillLongLivedValues(unindexed, 0u) == unindexed, "value spilling: a module without an invocation id changed");
+}
+
+}
+
+void testNoneDuplicateBallotModule() {
+    const auto module = assemble(ballotModuleSource(R"(%first = OpGroupNonUniformBallot %uvec4 %subgroup %predicate
+%different = OpGroupNonUniformBallot %uvec4 %subgroup %other
+%second = OpGroupNonUniformBallot %uvec4 %subgroup %predicate
+%third = OpGroupNonUniformBallot %uvec4 %subgroup %predicate
+%sum = OpIAdd %uvec4 %second %third
+OpStore %slot1 %first
+OpStore %slot2 %different
+OpStore %slot3 %sum
+)"));
+    const char* mode = std::getenv("APS5_SPIRV_OPT");
+    check(mode != nullptr && std::string(mode) == "none", "duplicate ballot regression requires APS5_SPIRV_OPT=none");
+    std::size_t descriptorBindings = 0;
+    for (std::size_t offset = 5; offset < module.size(); offset += module[offset] >> spv::WordCountShift) {
+        if ((module[offset] & spv::OpCodeMask) == spv::OpDecorate && module[offset + 2] == spv::DecorationBinding) ++descriptorBindings;
+    }
+    check(descriptorBindings == 1, "duplicate ballot fixture does not retain its descriptor");
+    std::array<std::uint32_t, 4> ballotResults{};
+    std::uint32_t ballotType = 0;
+    std::size_t ballotIndex = 0;
+    for (std::size_t offset = 5; offset < module.size(); offset += module[offset] >> spv::WordCountShift) {
+        if ((module[offset] & spv::OpCodeMask) == spv::OpGroupNonUniformBallot) {
+            ballotType = module[offset + 1];
+            if (ballotIndex < ballotResults.size()) ballotResults[ballotIndex] = module[offset + 2];
+            ++ballotIndex;
+        }
+    }
+    check(ballotIndex == ballotResults.size(), "duplicate ballot fixture does not contain four ballots");
+    if (ballotIndex != ballotResults.size()) return;
+    try {
+        const auto output = ShaderRecompiler::ValidateAndOptimizeSpirv(module, Vulkan11, Spirv13, false);
+        spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_1);
+        check(tools.Validate(output), "collapsed duplicate-ballot module is invalid");
+        check(output.size() == module.size() - 2, "duplicate ballots did not become one-word copies");
+        check(opcodeCount(output, spv::OpGroupNonUniformBallot) == 2 && opcodeCount(output, spv::OpCopyObject) == 2, "duplicate ballots were not collapsed");
+        check(opcodeCount(output, spv::OpStore) == opcodeCount(module, spv::OpStore), "ballot collapse changed observable stores");
+        check(capabilities(output) == capabilities(module), "ballot collapse changed module capabilities");
+        check(output[0] == module[0] && output[1] == module[1] && output[3] == module[3] && output[4] == module[4], "ballot collapse changed the module header");
+        std::vector<std::uint32_t> copies;
+        for (std::size_t offset = 5; offset < output.size(); offset += output[offset] >> spv::WordCountShift) {
+            const auto opcode = output[offset] & spv::OpCodeMask;
+            if (opcode != spv::OpCopyObject) continue;
+            check(output[offset + 1] == ballotType, "ballot replacement has the wrong result type");
+            copies.push_back(output[offset + 2]);
+            check(output[offset + 3] == ballotResults[0], "a repeated ballot does not copy the first ballot result");
+        }
+        check(copies == std::vector<std::uint32_t>{ballotResults[2], ballotResults[3]}, "ballot replacements do not preserve consumer result ids");
+        check(ShaderRecompiler::ValidateAndOptimizeSpirv(output, Vulkan11, Spirv13, false) == output, "ballot collapse is not stable");
+    } catch (const std::exception& error) {
+        check(false, std::string("duplicate-ballot module: ") + error.what());
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--none-duplicate-ballots") {
+        testNoneDuplicateBallotModule();
+        if (failures != 0) return 1;
+        std::puts("SPIR-V duplicate-ballot regression passed");
+        return 0;
+    }
     const char* mode = std::getenv("APS5_SPIRV_OPT");
     const bool optimizationEnabled = mode == nullptr || std::string(mode) != "none";
     testNarrowConversions(optimizationEnabled);
@@ -1043,6 +1413,9 @@ int main() {
     testSpecializedSelectionExitSpirv16(true);
     testInvalidInputIsRejected();
     testSpecializedSelectionExit();
+    testSpecializedStructuredSwitchAndSameTargetBranch();
+    testSpecializedEarlyReturnNestedSelection();
+    testSpecializedTrampolineChainCollapses();
     testSpecializedDeadContinue();
     testLongControlFlow(optimizationEnabled, false);
     testLongControlFlow(optimizationEnabled, true);
@@ -1052,6 +1425,8 @@ int main() {
     testSharedBooleanConstantsKeepTheirValues();
     testSpecializedPrivateCompositeTableLoad();
     testBallotsMergedIntoOneBlockShareOneBallot(optimizationEnabled);
+    testScalarPhisArePacked();
+    testValueSpilling();
     if (failures != 0) {
         std::fprintf(stderr, "%d optimizer check(s) failed\n", failures);
         return 1;

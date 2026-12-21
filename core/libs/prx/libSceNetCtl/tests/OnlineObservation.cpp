@@ -1,6 +1,9 @@
+#include "tests/ProcessParametersFixture.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include "prx/libSceNpMatching2/include/Api.hpp"
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +21,8 @@ int APS5_VABI sceNpMatching2JoinRoom();
 }
 
 namespace {
+
+alignas(16) std::array<std::byte, 0x40> process{};
 
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -46,6 +51,14 @@ int main() {
         const char* path = std::getenv("ANYPS5_ONLINE_LOG");
         require(path && *path, "the test runs with ANYPS5_ONLINE_LOG set");
         std::remove(path);
+        // sceNpSetNpTitleId reads the title's SDK version from the process parameters.
+        const std::uint64_t processSize = process.size();
+        const std::uint32_t processMagic = 0x4942524f;
+        const std::uint32_t sdkVersion = 0x04500000u;
+        std::memcpy(process.data(), &processSize, sizeof(processSize));
+        std::memcpy(process.data() + 8, &processMagic, sizeof(processMagic));
+        std::memcpy(process.data() + 0x10, &sdkVersion, sizeof(sdkVersion));
+        require(ProcessParametersFixture::Install(process.data(), process.size()), "the process parameters are installed");
         std::uint32_t state = 0;
         for (int index = 0; index < 3; ++index) require(sceNpGetState(1, &state) == 0, "sceNpGetState answers");
         NpTitleId titleId{};

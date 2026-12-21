@@ -85,6 +85,7 @@ public enum CustomRelinkerOptions {
     public static let plain: Set<String> = [
         "--windows-diagnostics", "--frame-red-zone", "--omit-unavailable-dependencies", "--registry",
         "--skip-syscall-check", "--trap-sdk-syscall-stubs", "--lazy-binding", "--function-symbol-roots",
+        "--linux-page-zero-alias", "--rosetta-report-host-features",
     ]
     /// The relinker's one option without dashes, with the values it takes.
     public static let unusedFilters: Set<String> = ["unused-filter=0", "unused-filter=1", "unused-filter=2"]

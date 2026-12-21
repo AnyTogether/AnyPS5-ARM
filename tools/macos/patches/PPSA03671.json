@@ -1,12 +1,13 @@
 {
     "title": "Marvel's Wolverine",
+    "imageBase": "0x400000",
     "patches": [
         {
             "name": "address-planner-above-macos-window",
             "description": "Content version 01.001.005. At startup the title's address planner (function at 0x1439872c8) places its fixed virtual reservations from a hard-coded base of 0x1000000000 (64 GiB) up to 0xEC00000000. macOS reserves 0xFC0000000-0x7000000000 in every process, so those fixed sceKernelReserveVirtualRange calls fail with ENOMEM, the planner returns null, and the title faults writing into the AMM range (SIGBUS at 0xb000000050). The edit changes the movabs that loads the base to 0x7000000000, the first 64 GiB-aligned address above that window. The planner keeps its end of 0xEC00000000, which leaves it 0x7C00000000 bytes. With APS5_TRACE_MEMORY=1, all 63 reservations succeed, none is blocked by a host range, and the only reservation in the AMM range at 0xB000000000 is AMM's own.",
             "edits": [
                 {
-                    "address": "0x1439872ef",
+                    "address": "0x3d772ef",
                     "original": "48be0000000010000000",
                     "replacement": "48be0000000070000000"
                 }

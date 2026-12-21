@@ -138,7 +138,7 @@ void* MapPrivateFileCopy(void* address, std::size_t rounded, int protection, int
     if (!GetFileSizeEx(handle, &fileBytes)) return failed(GuestBadDescriptor);
     const auto size = static_cast<std::uint64_t>(fileBytes.QuadPart);
     const auto start = static_cast<std::uint64_t>(offset);
-    if (start + rounded > ((size + PS5_PAGE_SIZE - 1) & ~static_cast<std::uint64_t>(PS5_PAGE_SIZE - 1))) return failed(GuestNotSupported);
+    const auto filePages = start < size ? static_cast<std::size_t>(std::min<std::uint64_t>(rounded, (size - start + PS5_PAGE_SIZE - 1) & ~static_cast<std::uint64_t>(PS5_PAGE_SIZE - 1))) : std::size_t{0};
     void* mapped = address;
     try {
         if (DoMapAnon(&mapped, rounded, 3, placement, alignment, false) != 0) return failed(GuestNoMemory);
@@ -148,7 +148,7 @@ void* MapPrivateFileCopy(void* address, std::size_t rounded, int protection, int
     } catch (const std::exception&) {
         return failed(GuestNoMemory);
     }
-    const auto copied = std::min<std::uint64_t>(rounded, size - start);
+    const auto copied = start < size ? std::min<std::uint64_t>(rounded, size - start) : std::uint64_t{0};
     for (std::uint64_t done = 0; done < copied;) {
         const auto read = sceKernelPread(descriptor, static_cast<unsigned char*>(mapped) + done, static_cast<std::size_t>(copied - done), static_cast<std::int64_t>(start + done));
         if (read <= 0) {
@@ -157,6 +157,14 @@ void* MapPrivateFileCopy(void* address, std::size_t rounded, int protection, int
             return failed(read < 0 ? static_cast<int>(read & 0xffff) : GuestIoError);
         }
         done += static_cast<std::uint64_t>(read);
+    }
+    if (filePages != rounded) {
+        try {
+            MarkFileMappingPastEnd(static_cast<unsigned char*>(mapped) + filePages, rounded - filePages);
+        } catch (const std::exception&) {
+            munmap_nid_postfix(mapped, rounded);
+            return failed(GuestNoMemory);
+        }
     }
     if (protection != 3 && mprotect_nid_postfix(mapped, rounded, protection) != 0) {
         const int error = *__error_nid_postfix();
@@ -283,7 +291,12 @@ void* Map(void* address, std::size_t length, int protection,
     const int accessMode = descriptorFlags & O_ACCMODE;
     if ((protection & 1) != 0 && accessMode == O_WRONLY) return failed(GuestAccess);
     if (kind == GuestShared && (protection & 2) != 0 && accessMode == O_RDONLY) return failed(GuestAccess);
-    if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
+#ifdef __APPLE__
+    const bool jitMemory = kind == GuestShared && IsJitSharedMemory(descriptor);
+#else
+    constexpr bool jitMemory = false;
+#endif
+    if (!jitMemory && !File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
     if (invalidFixedTarget()) return failed(GuestInvalid);
 #elif defined(_WIN32)
     const int mappingDescriptor = sourceDescriptor;
@@ -312,7 +325,12 @@ void* Map(void* address, std::size_t length, int protection,
     void* mapped = nullptr;
     try {
         mapped = address;
+#ifdef __APPLE__
+        const auto result = jitMemory ? MapJitSharedMemory(&mapped, rounded, protection, placement, descriptor, static_cast<std::uint64_t>(mappingOffset), alignment)
+            : DoMapFileBacked_nid_no_patch(&mapped, rounded, protection, kind | placement, mappingDescriptor, static_cast<std::uint64_t>(mappingOffset), alignment);
+#else
         const auto result = DoMapFileBacked_nid_no_patch(&mapped, rounded, protection, kind | placement, mappingDescriptor, static_cast<std::uint64_t>(mappingOffset), alignment);
+#endif
         if (result != 0) return failed(result == SCE_KERNEL_ERROR_EINVAL ? GuestInvalid : GuestNoMemory);
         if ((placement & GuestMapFixed) != 0) ReleaseFlexibleMappingRange(reinterpret_cast<std::uintptr_t>(mapped), rounded);
         return mapped;

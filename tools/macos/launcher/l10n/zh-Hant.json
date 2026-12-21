@@ -645,6 +645,7 @@
   "settingsFileFailed": "這不是 AnyPS5 設定檔",
   "stickModifier": "緩慢移動",
   "diagnosisMissingModule": "缺少模組：%@。重新解鎖遊戲可能會修正此問題。",
+  "diagnosisFolderBlocked": "macOS 阻止了遊戲取用自己的檔案夾。請在「系統設定」→「隱私權與安全性」→「檔案與檔案夾」中允許，或將遊戲檔案夾移出「下載項目」、「桌面」或「文件」。",
   "diagnosisUnsupported": "遊戲要求尚未支援的系統功能：%@",
   "diagnosisGpuLost": "GPU 停止回應。",
   "diagnosisOutOfMemory": "遊戲記憶體不足。",

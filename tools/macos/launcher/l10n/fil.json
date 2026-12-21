@@ -645,6 +645,7 @@
   "settingsFileFailed": "Hindi ito isang AnyPS5 settings file",
   "stickModifier": "Mabagal na Paggalaw",
   "diagnosisMissingModule": "Nawawalang module: %@. Maaaring maayos ito kung i-unlock muli ang laro.",
+  "diagnosisFolderBlocked": "Hinarang ng macOS ang laro sa sarili nitong folder. Payagan ito sa Mga Setting ng System → Privacy at Seguridad → Files & Folders, o ilipat ang folder ng mga laro palabas ng Downloads, Desktop o Documents.",
   "diagnosisUnsupported": "Hiniling ng laro ang isang function ng system na hindi pa sinusuportahan: %@",
   "diagnosisGpuLost": "Tumigil sa pagtugon ang GPU.",
   "diagnosisOutOfMemory": "Naubusan ng memorya ang laro.",

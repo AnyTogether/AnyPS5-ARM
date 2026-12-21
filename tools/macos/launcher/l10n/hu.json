@@ -645,6 +645,7 @@
   "settingsFileFailed": "Ez nem egy AnyPS5 beállításfájl (",
   "stickModifier": "Lassú mozgás",
   "diagnosisMissingModule": "Hiányzó modul: %@. A probléma megoldódhat, ha újra feloldod a játékot.",
+  "diagnosisFolderBlocked": "A macOS letiltotta a játék hozzáférését a saját mappájához. Engedélyezze itt: Rendszerbeállítások → Adatvédelem és biztonság → Fájlok és mappák, vagy helyezze át a játékmappát a Letöltések, az Íróasztal vagy a Dokumentumok mappából.",
   "diagnosisUnsupported": "A játék olyan rendszerfunkciót igényelt, amely még nem támogatott: %@",
   "diagnosisGpuLost": "A(z) GPU nem válaszol.",
   "diagnosisOutOfMemory": "A játékból kifogyott a memória.",

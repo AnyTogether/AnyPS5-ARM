@@ -9,7 +9,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <dlfcn.h>
+#include <cstring>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <map>
 #include <mutex>
 #include <pthread.h>
@@ -69,6 +71,39 @@ std::filesystem::path NativePath(const std::string& path) {
 
 std::FILE* OpenForWriting(const std::string& path) {
     return _wfopen(NativePath(path).c_str(), L"w");
+}
+
+std::string ModuleBasename(HMODULE module) {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        if (length == 0) return "?";
+        if (length < path.size()) {
+            path.resize(length);
+            try {
+                const auto name = std::filesystem::path(path).filename().u8string();
+                return std::string(name.begin(), name.end());
+            } catch (const std::filesystem::filesystem_error&) {
+                return "?";
+            }
+        }
+        if (path.size() >= 32768) return "?";
+        path.resize(path.size() * 2);
+    }
+}
+
+struct SampleLocation {
+    std::string module;
+    std::uint64_t offset;
+};
+
+SampleLocation LocateSample(std::uint64_t address, std::map<std::uint64_t, std::string>& loaded) {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(address), &module)) return {"?", address};
+    auto name = ModuleBasename(module);
+    const auto base = reinterpret_cast<std::uint64_t>(module);
+    loaded.emplace(base, name);
+    return {std::move(name), address - base};
 }
 
 // Debug aid: APS5_SAMPLE_WORKER=<file> samples the calling thread every millisecond and, every 20 s,
@@ -199,14 +234,10 @@ struct Sampler {
     }
 
     static std::string frameName(std::uint64_t address, std::map<std::uint64_t, std::string>& loaded) {
-        HMODULE module = nullptr;
-        char name[MAX_PATH] = "?";
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(address), &module)) GetModuleFileNameA(module, name, sizeof(name));
-        const char* base = std::strrchr(name, '\\');
-        if (module != nullptr) loaded.emplace(reinterpret_cast<std::uint64_t>(module), base ? base + 1 : name);
-        char frame[MAX_PATH + 32];
-        std::snprintf(frame, sizeof(frame), "%s+0x%llx", base ? base + 1 : name, static_cast<unsigned long long>(address - reinterpret_cast<std::uint64_t>(module)));
-        return frame;
+        const auto location = LocateSample(address, loaded);
+        char offset[32];
+        std::snprintf(offset, sizeof(offset), "+0x%llx", static_cast<unsigned long long>(location.offset));
+        return location.module + offset;
     }
 
     static void writeModules(std::FILE* file, const std::map<std::uint64_t, std::string>& loaded) {
@@ -224,12 +255,8 @@ struct Sampler {
         std::fprintf(file, "# %llu samples\n", static_cast<unsigned long long>(samples));
         std::map<std::uint64_t, std::string> loaded;
         for (const auto& [address, count] : counts) {
-            HMODULE module = nullptr;
-            char name[MAX_PATH] = "?";
-            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(address), &module)) GetModuleFileNameA(module, name, sizeof(name));
-            const char* base = std::strrchr(name, '\\');
-            if (module != nullptr) loaded.emplace(reinterpret_cast<std::uint64_t>(module), base ? base + 1 : name);
-            std::fprintf(file, "%s 0x%llx %llu %llu\n", base ? base + 1 : name, static_cast<unsigned long long>(address - reinterpret_cast<std::uint64_t>(module)), static_cast<unsigned long long>(count.first), static_cast<unsigned long long>(count.second));
+            const auto location = LocateSample(address, loaded);
+            std::fprintf(file, "%s 0x%llx %llu %llu\n", location.module.c_str(), static_cast<unsigned long long>(location.offset), static_cast<unsigned long long>(count.first), static_cast<unsigned long long>(count.second));
         }
         writeModules(file, loaded);
         std::fclose(file);
@@ -310,12 +337,8 @@ struct ProcessSampler {
             std::fprintf(file, "thread %lu samples %llu\n", static_cast<unsigned long>(id), static_cast<unsigned long long>(thread.samples));
             for (std::size_t i = 0; i < hot.size() && i < 40; ++i) {
                 const auto address = hot[i].first;
-                HMODULE module = nullptr;
-                char name[MAX_PATH] = "?";
-                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(address), &module)) GetModuleFileNameA(module, name, sizeof(name));
-                const char* base = std::strrchr(name, '\\');
-                if (module != nullptr) loaded.emplace(reinterpret_cast<std::uint64_t>(module), base ? base + 1 : name);
-                std::fprintf(file, "  %s 0x%llx %llu %llu\n", base ? base + 1 : name, static_cast<unsigned long long>(address - reinterpret_cast<std::uint64_t>(module)), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
+                const auto location = LocateSample(address, loaded);
+                std::fprintf(file, "  %s 0x%llx %llu %llu\n", location.module.c_str(), static_cast<unsigned long long>(location.offset), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
             }
         }
         Sampler::writeModules(file, loaded);
@@ -440,12 +463,39 @@ int Walk(const SampledThread& thread, std::uintptr_t* pcs) {
     return depth;
 }
 
-std::string Frame(std::uintptr_t pc) {
-    Dl_info info{};
+struct ImageSegment {
+    std::uintptr_t begin;
+    std::uintptr_t end;
+    std::uintptr_t base;
+    std::string name;
+};
+
+std::vector<ImageSegment> ImageSegments() {
+    std::vector<ImageSegment> segments;
+    for (std::uint32_t image = 0; image < _dyld_image_count(); ++image) {
+        const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(image));
+        const char* path = _dyld_get_image_name(image);
+        if (header == nullptr || path == nullptr || header->magic != MH_MAGIC_64) continue;
+        const auto slide = static_cast<std::uintptr_t>(_dyld_get_image_vmaddr_slide(image));
+        const char* name = std::strrchr(path, '/');
+        const auto* command = reinterpret_cast<const load_command*>(header + 1);
+        for (std::uint32_t index = 0; index < header->ncmds; ++index) {
+            if (command->cmd == LC_SEGMENT_64) {
+                const auto* segment = reinterpret_cast<const segment_command_64*>(command);
+                if ((segment->initprot & VM_PROT_EXECUTE) != 0) segments.push_back({segment->vmaddr + slide, segment->vmaddr + segment->vmsize + slide, reinterpret_cast<std::uintptr_t>(header), name != nullptr ? name + 1 : path});
+            }
+            command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
+        }
+    }
+    std::sort(segments.begin(), segments.end(), [](const auto& left, const auto& right) { return left.begin < right.begin; });
+    return segments;
+}
+
+std::string Frame(const std::vector<ImageSegment>& segments, std::uintptr_t pc) {
     char text[160];
-    if (::dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_fname != nullptr) {
-        const char* name = std::strrchr(info.dli_fname, '/');
-        std::snprintf(text, sizeof(text), "%s+0x%llx", name ? name + 1 : info.dli_fname, static_cast<unsigned long long>(pc - reinterpret_cast<std::uintptr_t>(info.dli_fbase)));
+    const auto next = std::upper_bound(segments.begin(), segments.end(), pc, [](std::uintptr_t value, const auto& segment) { return value < segment.begin; });
+    if (next != segments.begin() && pc < std::prev(next)->end) {
+        std::snprintf(text, sizeof(text), "%s+0x%llx", std::prev(next)->name.c_str(), static_cast<unsigned long long>(pc - std::prev(next)->base));
     } else {
         std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(pc));
     }
@@ -460,23 +510,24 @@ void Run() {
     const auto write = [&] {
         std::FILE* file = std::fopen(outputPath.c_str(), "w");
         if (file == nullptr) return;
+        const auto segments = ImageSegments();
         for (int t = 0; t < threadCount.load(); ++t) {
             std::fprintf(file, "thread %s: %llu samples\n", threads[t].name.c_str(), static_cast<unsigned long long>(total[t]));
             std::vector<std::pair<std::uintptr_t, std::pair<std::uint64_t, std::uint64_t>>> hot;
             for (const auto& [key, value] : frames) if (key.first == t) hot.emplace_back(key.second, value);
             std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
             std::fprintf(file, " inclusive (frame self inclusive):\n");
-            for (std::size_t i = 0; i < hot.size() && i < 80; ++i) std::fprintf(file, "  %s %llu %llu\n", Frame(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
+            for (std::size_t i = 0; i < hot.size() && i < 80; ++i) std::fprintf(file, "  %s %llu %llu\n", Frame(segments, hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
             std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
             std::fprintf(file, " self:\n");
-            for (std::size_t i = 0; i < hot.size() && i < 60; ++i) std::fprintf(file, "  %s %llu %llu\n", Frame(hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
+            for (std::size_t i = 0; i < hot.size() && i < 60; ++i) std::fprintf(file, "  %s %llu %llu\n", Frame(segments, hot[i].first).c_str(), static_cast<unsigned long long>(hot[i].second.first), static_cast<unsigned long long>(hot[i].second.second));
             std::vector<std::pair<const std::vector<std::uintptr_t>*, std::uint64_t>> top;
             for (const auto& [key, count] : stacks) if (key.first == t) top.emplace_back(&key.second, count);
             std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
             std::fprintf(file, " stacks:\n");
             for (std::size_t i = 0; i < top.size() && i < 400; ++i) {
                 std::fprintf(file, "  %llu", static_cast<unsigned long long>(top[i].second));
-                for (const auto pc : *top[i].first) std::fprintf(file, " %s", Frame(pc).c_str());
+                for (const auto pc : *top[i].first) std::fprintf(file, " %s", Frame(segments, pc).c_str());
                 std::fprintf(file, "\n");
             }
         }

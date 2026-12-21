@@ -645,6 +645,7 @@
   "settingsFileFailed": "Ce fichier n’est pas un fichier de paramètres AnyPS5",
   "stickModifier": "Mouvement lent",
   "diagnosisMissingModule": "Module manquant : %@. Déverrouiller à nouveau le jeu pourrait résoudre le problème.",
+  "diagnosisFolderBlocked": "macOS a empêché le jeu d’accéder à son propre dossier. Autorisez-le dans Réglages système → Confidentialité et sécurité → Fichiers et dossiers, ou déplacez le dossier des jeux hors de Téléchargements, Bureau ou Documents.",
   "diagnosisUnsupported": "Le jeu a demandé une fonction système qui n’est pas encore prise en charge : %@",
   "diagnosisGpuLost": "Le GPU ne répond plus.",
   "diagnosisOutOfMemory": "Le jeu a manqué de mémoire.",

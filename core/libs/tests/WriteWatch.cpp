@@ -622,6 +622,11 @@ void CheckReadTrap() {
     Require(ReadOnThread(region.base + 3 * page) == 0x44 && TakeTrapCalls().size() == 1, "a resolver that brackets its stores as a host write does not resolve its trap");
     log.bracket = false;
 
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(2), page), "cannot set a read trap");
+    Require(GuestWriteWatchHandleFault_nid_postfix(region.Address(2) + 1), "a handled fault on a trapped page is not resolved");
+    Require(TakeTrapCalls(&threads).size() == 1 && threads[0] != std::this_thread::get_id(), "a handled fault on a trapped page does not resolve its trap once on the resolver thread");
+    Require(PageProtection(region.base + 2 * page) == (PROT_READ | PROT_WRITE) && region.base[2 * page + 1] == 0x44, "a handled fault on a trapped page does not give the resolver's bytes back");
+
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(0), page), "cannot set a read trap");
     Require(GuestWriteWatchUnregister_nid_postfix(region.base, region.bytes), "cannot unregister the test region");
     Require(PageProtection(region.base) == (PROT_READ | PROT_WRITE), "unregistering a trapped page does not give back its protection");
@@ -761,6 +766,12 @@ void CheckReadTrapUntrapped() {
     Require(TakeTrapCalls().empty(), "a host write under an untrapped access ran the resolver");
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");
     GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), region.page);
+
+    region.base[2 * region.page] = 0x22;
+    Require(GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + 2 * region.page, region.page), "an untrapped access was refused over an untrapped page");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 1) == std::set<std::size_t>({2}), "a write was not collected during an untrapped access");
+    GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base + 2 * region.page, region.page);
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 1).empty(), "an untrapped access kept a collected page marked written");
 
     Require(!GuestWriteWatchBeginUntrappedAccess_nid_postfix(region.base + region.page, region.page), "an untrapped access was granted over a trap being resolved");
     gate.unlock();

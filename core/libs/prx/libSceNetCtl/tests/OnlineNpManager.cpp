@@ -41,6 +41,7 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr int InitialUser = 0x10000000;
+constexpr int InvalidSize = static_cast<int>(0x80550011);
 constexpr int SignedOut = static_cast<int>(0x80550006);
 constexpr int UserNotFound = static_cast<int>(0x80550007);
 constexpr std::uint64_t AccountId = 0x0123456789abcdefull;
@@ -162,7 +163,7 @@ int main() {
         require(sceNpCheckPlus(request, &otherUser, &refused) == SignedOut && refused.authorized == 0, "another local user stays signed out");
         PlusParameter wrongSize;
         wrongSize.size = 40;
-        require(sceNpCheckPremium(request, &wrongSize, &refused) == SignedOut && refused.authorized == 0, "an unknown parameter layout keeps the offline answer");
+        require(sceNpCheckPremium(request, &wrongSize, &refused) == InvalidSize && refused.authorized == 0, "an unknown parameter layout is refused as it is offline");
         bool member = false;
         require(sceNpIsPlusMember(InitialUser, &member) == 0 && member, "the signed-in user is a Plus member");
         require(sceNpNotifyPlusFeature(&plus) == 0, "a Plus feature notice is accepted while signed in");

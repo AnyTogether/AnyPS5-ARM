@@ -7,7 +7,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 find_package(Threads REQUIRED)
-add_executable(write_watch_backing_tests ../WriteWatchBacking.cpp ../../prx/libc/src/GuestWriteWatch.cpp)
+add_executable(write_watch_backing_tests ../WriteWatchBacking.cpp ../../prx/libc/src/GuestWriteWatch.cpp ../../prx/libc/src/specifics/macos/GuestFaultCopy.cpp)
 target_include_directories(write_watch_backing_tests PRIVATE ../..)
 target_compile_features(write_watch_backing_tests PRIVATE cxx_std_20)
 target_link_libraries(write_watch_backing_tests PRIVATE Threads::Threads)
@@ -23,7 +23,7 @@ endforeach()
 # pages leave a page that keeps faulting open (no fault, compared at collection), so it runs without them.
 set_tests_properties(write_watch_backing_late PROPERTIES ENVIRONMENT APS5_WRITE_WATCH_NO_HOT=1)
 
-add_executable(write_watch_tests ../WriteWatch.cpp ../../prx/libc/src/GuestWriteWatch.cpp)
+add_executable(write_watch_tests ../WriteWatch.cpp ../../prx/libc/src/GuestWriteWatch.cpp ../../prx/libc/src/specifics/macos/GuestFaultCopy.cpp)
 target_include_directories(write_watch_tests PRIVATE ../..)
 target_compile_features(write_watch_tests PRIVATE cxx_std_20)
 target_link_libraries(write_watch_tests PRIVATE Threads::Threads)

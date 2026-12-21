@@ -1,7 +1,8 @@
 #ifndef CODEGEN_X86_AMD64ONLYSUBSTITUTIONTYPES_HPP
 #define CODEGEN_X86_AMD64ONLYSUBSTITUTIONTYPES_HPP
 
-#include <domain/Types.hpp>
+#include <domain/AddressTypes.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -47,6 +48,7 @@ struct Amd64OnlyMatch {
     bool Optional = false;
     std::vector<StubRelocation> Relocations = {};
     bool RelocatableWindow = false;
+    bool MovableNop = false;
 };
 
 struct Amd64OnlySubstitutionReport {

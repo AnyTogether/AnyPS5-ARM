@@ -645,6 +645,7 @@
   "settingsFileFailed": "Este no es un archivo de ajustes de AnyPS5",
   "stickModifier": "Movimiento lento",
   "diagnosisMissingModule": "Falta el módulo: %@. Puede que volver a desbloquear el juego lo solucione.",
+  "diagnosisFolderBlocked": "macOS ha bloqueado el acceso del juego a su propia carpeta. Permítelo en Ajustes del sistema → Privacidad y seguridad → Archivos y carpetas, o saca la carpeta de juegos de Descargas, Escritorio o Documentos.",
   "diagnosisUnsupported": "El juego solicitó una función del sistema que aún no es compatible: %@",
   "diagnosisGpuLost": "La GPU dejó de responder.",
   "diagnosisOutOfMemory": "El juego se quedó sin memoria.",

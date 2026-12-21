@@ -1816,6 +1816,7 @@ extension Diagnosis {
     var summary: String {
         switch self {
         case .missingModule(let name): return T.format(.diagnosisMissingModule, name)
+        case .folderBlocked: return T.text(.diagnosisFolderBlocked)
         case .unsupported(let function): return T.format(.diagnosisUnsupported, function)
         case .gpuLost: return T.text(.diagnosisGpuLost)
         case .outOfMemory: return T.text(.diagnosisOutOfMemory)

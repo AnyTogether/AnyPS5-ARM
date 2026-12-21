@@ -121,6 +121,7 @@ struct CallbackSlot {
 };
 
 static std::atomic_bool g_initialized{true};
+static std::atomic_uint g_initCalls{0};
 static std::mutex g_callbackLock;
 static CallbackSlot g_callbacks[MAX_CALLBACKS] = {};
 static CallbackSlot g_callbacksV6[MAX_CALLBACKS] = {};
@@ -1231,8 +1232,13 @@ int APS5_VABI sceNetCtlGetStateV6(int* state) {
 
 int APS5_VABI sceNetCtlInit(void) {
     Online::Call call("libSceNetCtl", __func__);
+    g_initCalls.fetch_add(1, std::memory_order_relaxed);
     g_initialized.store(true);
     return call.Return(0);
+}
+
+extern "C" unsigned int NetCtlInitCalls_nid_no_patch() {
+    return g_initCalls.load();
 }
 
 int APS5_VABI sceNetCtlRegisterCallback(NetCtlCallback func, void* arg, int* cid) {
@@ -1273,6 +1279,8 @@ int APS5_VABI sceNetCtlGetInfoV6(std::uint32_t code, NetCtlInfoV6* info) {
 
 void APS5_VABI sceNetCtlTerm(void) {
     Online::Call call("libSceNetCtl", __func__);
+    std::lock_guard lock(g_callbackLock);
+    for (auto& slot : g_callbacks) slot = {};
 }
 
 int APS5_VABI sceNetCtlUnregisterCallback(int cid) {
@@ -1644,11 +1652,10 @@ int APS5_VABI sceNetCtlGetWifiInfoIpcInt(NetCtlWifiInfo* info) {
 extern "C" {
 
 int APS5_VABI sceInetStatInit() {
-    NotImplemented_nid_no_patch(__func__);
+    return sceNetCtlInit();
 }
 
-int APS5_VABI sceInetStatTerm() {
-    NotImplemented_nid_no_patch(__func__);
+void APS5_VABI sceInetStatTerm() {
 }
 
 int APS5_VABI sceNetConnSwitcherStop() {

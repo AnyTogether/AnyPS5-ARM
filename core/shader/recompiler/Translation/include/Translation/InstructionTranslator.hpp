@@ -40,6 +40,7 @@ struct TranslateOptions {
     // Neither barycentrics nor the geometry stage that emulates them: v_interp_mov reads the host's value.
     bool hostInterpolationOnly = false;
     bool relaxedFloat = false;
+    std::uint32_t hostInterpolatedInputs = 0;
     bool interpolationFunctions = false;
     bool nativeFloat16 = false;
     bool float32FlushToZero = false;
