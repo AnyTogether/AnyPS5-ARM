@@ -76,9 +76,9 @@ std::uint64_t Driver::DrawCacheBytesFor(const char* text, std::optional<std::uin
     const auto parsed = text != nullptr ? std::strtoull(text, nullptr, 10) : 0ull;
     if (parsed != 0) return static_cast<std::uint64_t>(parsed);
     constexpr std::uint64_t smallest = std::uint64_t{256} << 20u;
-    constexpr std::uint64_t largest = std::uint64_t{4} << 30u;
+    constexpr std::uint64_t largest = std::uint64_t{2} << 30u;
     if (!physicalBytes) return smallest;
-    return std::clamp(*physicalBytes / 16u, smallest, largest);
+    return std::clamp(*physicalBytes / 32u, smallest, largest);
 }
 
 std::uint64_t Driver::DrawCacheBytes() {

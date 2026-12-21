@@ -168,11 +168,13 @@ void DefaultByteBudgetFollowsPhysicalMemory() {
     constexpr std::uint64_t GiB = std::uint64_t{1} << 30u;
     Require(Driver::DrawCacheBytesFor(nullptr, std::nullopt) == 256 * MiB, "without a physical memory size the draw cache budget is not 256 MiB");
     Require(Driver::DrawCacheBytesFor(nullptr, 2 * GiB) == 256 * MiB, "a 2 GiB machine does not get the 256 MiB floor");
-    Require(Driver::DrawCacheBytesFor(nullptr, 16 * GiB) == 1 * GiB, "a 16 GiB machine does not get a 1 GiB draw cache budget");
-    Require(Driver::DrawCacheBytesFor(nullptr, 64 * GiB) == 4 * GiB, "a 64 GiB machine does not get a 4 GiB draw cache budget");
-    Require(Driver::DrawCacheBytesFor(nullptr, 256 * GiB) == 4 * GiB, "a 256 GiB machine exceeds the 4 GiB draw cache cap");
+    Require(Driver::DrawCacheBytesFor(nullptr, 8 * GiB) == 256 * MiB, "an 8 GiB machine does not get the 256 MiB floor");
+    Require(Driver::DrawCacheBytesFor(nullptr, 16 * GiB) == 512 * MiB, "a 16 GiB machine does not get a 512 MiB draw cache budget");
+    Require(Driver::DrawCacheBytesFor(nullptr, 32 * GiB) == 1 * GiB, "a 32 GiB machine does not get a 1 GiB draw cache budget");
+    Require(Driver::DrawCacheBytesFor(nullptr, 64 * GiB) == 2 * GiB, "a 64 GiB machine does not get a 2 GiB draw cache budget");
+    Require(Driver::DrawCacheBytesFor(nullptr, 256 * GiB) == 2 * GiB, "a 256 GiB machine exceeds the 2 GiB draw cache cap");
     Require(Driver::DrawCacheBytesFor("10485760", 64 * GiB) == 10 * MiB, "APS5_DRAW_CACHE_BYTES does not override the physical memory default");
-    Require(Driver::DrawCacheBytesFor("0", 64 * GiB) == 4 * GiB, "APS5_DRAW_CACHE_BYTES=0 does not keep the physical memory default");
+    Require(Driver::DrawCacheBytesFor("0", 64 * GiB) == 2 * GiB, "APS5_DRAW_CACHE_BYTES=0 does not keep the physical memory default");
 }
 
 }
