@@ -8,9 +8,17 @@
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "Decoder/Png.hpp"
 #include "SDL_vulkan.h"
+#include "prx/libc/include/general/LogMacros.hpp"
+#include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -28,15 +36,13 @@ void require(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(std::string("DisplayWindow: ") + reason);
 }
 
-// ANYPS5_WINDOW_SIZE sets the share of the usable display the first window takes, as a percent
-// (1 to 100, DisplayWindowInitialSizePercent by default). ANYPS5_FULLSCREEN is upstream's HostFullscreen.
-std::uint32_t initialSizePercent() {
-    const char* text = std::getenv("ANYPS5_WINDOW_SIZE");
-    if (text == nullptr || *text == '\0') return DisplayWindowInitialSizePercent;
-    char* end = nullptr;
-    const auto value = std::strtoul(text, &end, 10);
-    if (*end != '\0' || value == 0 || value > 100) throw std::runtime_error("DisplayWindow: ANYPS5_WINDOW_SIZE must be a percent from 1 to 100, not '" + std::string(text) + "'");
-    return static_cast<std::uint32_t>(value);
+// A plain number in ANYPS5_WINDOW_SIZE is the share of the usable display the first window takes, as a
+// percent (the macOS launcher sends it); upstream's form is <width>x<height>.
+std::optional<std::uint32_t> windowSizePercent(std::string_view text) {
+    std::uint32_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0 || value > 100) return std::nullopt;
+    return value;
 }
 
 int initialDisplayIndex() {
@@ -102,7 +108,10 @@ DisplayWindow::~DisplayWindow() {
 
 void DisplayWindow::Ensure(std::uint32_t sourceWidth, std::uint32_t sourceHeight) {
     require(sourceWidth != 0 && sourceHeight != 0, "source extent must be non-zero");
-    if (window == nullptr) create(sourceWidth, sourceHeight);
+    if (window == nullptr) {
+        create(sourceWidth, sourceHeight);
+        frame_watchdog::StartFromEnvironment();
+    }
     updateAspectRatio(sourceWidth, sourceHeight);
 }
 
@@ -110,11 +119,22 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     SDL_Rect usable{};
     const auto displayIndex = initialDisplayIndex();
     require(SDL_GetDisplayUsableBounds(displayIndex, &usable) == 0, SDL_GetError());
-    const auto percent = initialSizePercent();
+    const char* sizeSetting = std::getenv("ANYPS5_WINDOW_SIZE");
+    const bool sized = sizeSetting != nullptr && *sizeSetting != '\0';
+    const auto requestedPercent = sized ? windowSizePercent(sizeSetting) : std::nullopt;
+    const auto percent = requestedPercent.value_or(DisplayWindowInitialSizePercent);
     require(usable.w > 0 && usable.h > 0, "usable display extent must be positive");
     const auto boundsWidth = static_cast<std::uint32_t>(static_cast<std::uint64_t>(usable.w) * percent / 100);
     const auto boundsHeight = static_cast<std::uint32_t>(static_cast<std::uint64_t>(usable.h) * percent / 100);
-    const auto initialSize = AgcDriver::ComputeContainSize_nid_postfix(sourceWidth, sourceHeight, boundsWidth, boundsHeight, true);
+    auto initialSize = AgcDriver::ComputeContainSize_nid_postfix(sourceWidth, sourceHeight, boundsWidth, boundsHeight, true);
+    if (sized && !requestedPercent) {
+        if (const auto size = ParseHostWindowSize(sizeSetting)) {
+            initialSize.width = std::max(static_cast<std::uint32_t>(size->width), DisplayWindowMinimumWidth);
+            initialSize.height = std::max(static_cast<std::uint32_t>(size->height), DisplayWindowMinimumHeight);
+        } else {
+            std::fprintf(stderr, "DisplayWindow: ANYPS5_WINDOW_SIZE is neither <width>x<height> with each side from 1 to %d nor a percent from 1 to 100; the window keeps its default size\n", HostWindowSizeMaximum);
+        }
+    }
     require(initialSize.width >= DisplayWindowMinimumWidth && initialSize.height >= DisplayWindowMinimumHeight, "initial window extent is smaller than the minimum");
     const char* fullscreenSetting = std::getenv("ANYPS5_FULLSCREEN");
     bool unrecognizedFullscreen = false;
@@ -145,6 +165,7 @@ void DisplayWindow::updateAspectRatio(std::uint32_t sourceWidth, std::uint32_t s
 }
 
 void DisplayWindow::Destroy() noexcept {
+    frame_watchdog::Stop();
     if (window == nullptr) return;
     if (fullscreen) fullscreen->Release();
     fullscreen.reset();
@@ -219,6 +240,108 @@ void DisplayWindow::DrawableSize(std::uint32_t& width, std::uint32_t& height) co
     height = drawableHeight > 0 ? static_cast<std::uint32_t>(drawableHeight) : 0;
 }
 
+namespace frame_watchdog {
+
+namespace {
+
+std::atomic<std::int64_t> g_lastFrameNanoseconds{0};
+
+}
+
+namespace {
+
+std::mutex g_watchMutex;
+std::condition_variable g_watchWake;
+std::thread g_watchThread;
+bool g_watchStopping = false;
+
+std::int64_t NowNanoseconds() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void Watch(std::uint32_t seconds) {
+    const auto threshold = static_cast<std::int64_t>(seconds) * 1000000000;
+    HangState state;
+    std::unique_lock lock(g_watchMutex);
+    while (!g_watchStopping) {
+        g_watchWake.wait_for(lock, std::chrono::milliseconds(100), [] { return g_watchStopping; });
+        if (g_watchStopping) break;
+        if (HangReportDue(state, g_lastFrameNanoseconds.load(std::memory_order_relaxed), NowNanoseconds(), threshold)) {
+            APS5_LOG_ERR("no frame for %llu s; last stage: frame presented to the window; shader compilation can take seconds, so this line is a warning and not a hang report", static_cast<unsigned long long>(seconds));
+        }
+    }
+}
+
+}
+
+void Start(std::uint32_t seconds) {
+    if (seconds == 0 || g_watchThread.joinable()) return;
+    Beat();
+    {
+        std::lock_guard lock(g_watchMutex);
+        g_watchStopping = false;
+    }
+    g_watchThread = std::thread(Watch, seconds);
+}
+
+void Stop() noexcept {
+    {
+        std::lock_guard lock(g_watchMutex);
+        g_watchStopping = true;
+    }
+    g_watchWake.notify_all();
+    if (g_watchThread.joinable()) g_watchThread.join();
+}
+
+void StartFromEnvironment() {
+    std::uint32_t seconds = 0;
+    std::string error;
+    if (!ParseHangSeconds(std::getenv("ANYPS5_HANG_SECONDS"), seconds, error)) {
+        APS5_LOG_ERR("%s; the watchdog stays off", error.c_str());
+        return;
+    }
+    Start(seconds);
+}
+
+bool HangReportDue(HangState& state, std::int64_t beat, std::int64_t now, std::int64_t thresholdNanoseconds) {
+    if (beat != state.beat) {
+        state.beat = beat;
+        state.reported = false;
+        return false;
+    }
+    if (state.reported || now - beat < thresholdNanoseconds) return false;
+    state.reported = true;
+    return true;
+}
+
+bool ParseHangSeconds(const char* text, std::uint32_t& seconds, std::string& error) {
+    constexpr std::uint32_t Largest = 86400;
+    seconds = 0;
+    error.clear();
+    if (text == nullptr || *text == '\0') return true;
+    std::uint32_t parsed = 0;
+    for (const char* digit = text; *digit != '\0'; ++digit) {
+        if (*digit < '0' || *digit > '9' || parsed > Largest) {
+            error = "ANYPS5_HANG_SECONDS: \"" + std::string(text) + "\" is not a number of seconds between 0 and 86400";
+            return false;
+        }
+        parsed = parsed * 10 + static_cast<std::uint32_t>(*digit - '0');
+    }
+    if (parsed > Largest) {
+        error = "ANYPS5_HANG_SECONDS: \"" + std::string(text) + "\" is not a number of seconds between 0 and 86400";
+        return false;
+    }
+    seconds = parsed;
+    return true;
+}
+
+void Beat() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    g_lastFrameNanoseconds.store(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count(), std::memory_order_relaxed);
+}
+
+}
+
 void DisplayWindow::UpdateTitle() {
     require(window != nullptr, "window must exist before updating title");
     static const AppTitle title = GetAppTitle_nid_postfix();
@@ -226,6 +349,7 @@ void DisplayWindow::UpdateTitle() {
     static std::uint64_t fpsFrames = 0;
     static double currentFps = 0.0;
     const auto now = std::chrono::steady_clock::now();
+    frame_watchdog::Beat();
     frameNum++;
     fpsFrames++;
     const double elapsed = std::chrono::duration<double>(now - fpsStart).count();

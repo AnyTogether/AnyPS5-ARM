@@ -12,6 +12,11 @@ uint32_t* APS5_VABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, uint32_t op
 
 // The unversioned entry point writes the same packets as the 0100 revision; both share one size query.
 uint32_t* APS5_VABI sceAgcDcbContextStateOp(CommandBuffer* buf, uint32_t operation) {
+    if (operation > 3) {
+        Agc::Command::Reserve(buf, 2, __func__);
+        Agc::Command::Emit(buf, 0x12u, {operation & 3u}, __func__);
+        return nullptr;
+    }
     if (operation != 1) {
         return sceAgcDcbContextStateOp_0100(buf, operation);
     }
@@ -36,7 +41,9 @@ uint64_t APS5_VABI sceAgcDcbContextStateOpGetSize(uint32_t operation) {
 
 uint32_t* APS5_VABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, uint32_t operation) {
     Agc::Command::Require(buf != nullptr, __func__, "null command buffer");
-    Agc::Command::Require(operation <= 3, __func__, "invalid context state operation");
+    if (operation > 3) {
+        return nullptr;
+    }
     const auto* function = __func__;
     std::uint32_t* first = nullptr;
     const auto append = [&](std::uint32_t count) {

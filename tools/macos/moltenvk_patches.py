@@ -60,7 +60,8 @@ def file_offset(data, image, address):
 
 
 def symbol_address(library):
-    listing = subprocess.run(["nm", "-arch", "x86_64", str(library)], check=True, capture_output=True, text=True).stdout
+    listing = subprocess.run(["nm", "-arch", "x86_64", str(library)], check=True, capture_output=True, text=True,
+                             encoding="utf-8").stdout
     for line in listing.splitlines():
         fields = line.split()
         if len(fields) == 3 and fields[2] == SYMBOL:

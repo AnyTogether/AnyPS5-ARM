@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 
 extern "C" std::uint32_t APS5_VABI sceAgcGetShaderInstrumentation(void);
@@ -20,14 +21,15 @@ void check(bool condition, const char* message) {
 }
 
 template <typename TAction>
-void expectFailure(TAction action) {
+void expectFault(TAction action) {
+    constexpr const char* expected = "sceAgcGetIsTrinityMode called with an input the console module faults on";
     try {
         action();
     } catch (const std::runtime_error& error) {
-        check(error.what()[0] != '\0', "empty exception message");
+        check(std::strncmp(error.what(), expected, std::strlen(expected)) == 0, "exception was not a console fault");
         return;
     }
-    throw std::runtime_error("expected an exception");
+    throw std::runtime_error("expected a console-fault exception");
 }
 
 void testTrinityMode() {
@@ -38,8 +40,8 @@ void testTrinityMode() {
 }
 
 void testRejections() {
-    expectFailure([] { sceAgcGetIsTrinityMode(nullptr); });
-    expectFailure([] { sceAgcGetIsTrinityMode(reinterpret_cast<bool*>(std::uintptr_t{0x10})); });
+    expectFault([] { sceAgcGetIsTrinityMode(nullptr); });
+    expectFault([] { sceAgcGetIsTrinityMode(reinterpret_cast<bool*>(std::uintptr_t{0x10})); });
 }
 
 void testShaderInstrumentation() {

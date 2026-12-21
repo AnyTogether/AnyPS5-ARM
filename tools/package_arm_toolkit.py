@@ -48,7 +48,7 @@ package_release.windows_runtime = windows_runtime
 
 def current_commit():
     return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=9", "HEAD"], check=True, capture_output=True,
-                          text=True).stdout.strip()
+                          text=True, encoding="utf-8").stdout.strip()
 
 
 def pack(platform, build, output, commit):

@@ -636,6 +636,7 @@ void writeMeshConfiguration(Writer& writer, const MeshConfiguration& configurati
     writer.WriteU32(configuration.provokingVertex);
     writer.WriteU32(configuration.esgsItemSize);
     writer.WriteU32(configuration.outputPrimitiveSize);
+    writer.WriteU32(configuration.verticesPerPrimitive);
 }
 
 MeshConfiguration readMeshConfiguration(Reader& reader, std::uint32_t version) {
@@ -650,6 +651,7 @@ MeshConfiguration readMeshConfiguration(Reader& reader, std::uint32_t version) {
     configuration.provokingVertex = reader.ReadU32();
     configuration.esgsItemSize = version >= 4u ? reader.ReadU32() : 4u;
     if (version >= 31u) configuration.outputPrimitiveSize = reader.ReadU32();
+    if (version >= 67u) configuration.verticesPerPrimitive = reader.ReadU32();
     return configuration;
 }
 
@@ -926,7 +928,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     std::string buffer;
     Writer writer(buffer);
     writer.WriteU32(0x41505335u);
-    writer.WriteU32(67u);
+    writer.WriteU32(69u);
     writeShaderBinary(writer, request.shader);
     writeGuestContext(writer, request.context);
     writeSpirvTarget(writer, request.target);
@@ -993,6 +995,7 @@ std::string RequestSerializer::Serialize(const RecompileRequest& request) const 
     writer.WriteBool(request.target.meshWindowBuffer);
     writer.WriteBool(request.target.float16HostNans);
     writer.WriteBool(request.target.meshInlineFunctions);
+    writer.WriteBool(request.target.splitWaveGroups);
     if (request.graphics.has_value() && request.graphics->emulateBarycentrics) writer.WriteBool(true);
     writer.WriteU32(request.target.subgroupStages);
     writer.WriteBool(request.target.meshAsCompute);
@@ -1004,7 +1007,7 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
     Reader reader(decoded);
     if (reader.ReadU32() != 0x41505335u) throw std::runtime_error("invalid recompile request signature");
     const auto version = reader.ReadU32();
-    if (version < 1u || version > 67u || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
+    if (version < 1u || version > 69u || version == 50u || (version >= 58u && version <= 61u)) throw std::runtime_error("unsupported recompile request serialization version");
     DeserializedRequest result{};
     result.request.shader = readShaderBinary(reader, result.shaderCode, result.shaderHeader);
     result.request.context = readGuestContext(reader, result, version);
@@ -1104,17 +1107,18 @@ DeserializedRequest RequestSerializer::Deserialize(std::string_view text) const 
         result.request.target.float16HostNans = reader.ReadBool();
         result.request.target.meshInlineFunctions = reader.ReadBool();
     }
+    if (version >= 68u) result.request.target.splitWaveGroups = reader.ReadBool();
     // Upstream's version 63 field, the emulated barycentrics flag, is written only when it is set. From
-    // version 67 the fork's fields follow it (a U32 and a bool), so it is there when more than those remain.
-    const std::uint64_t forkTailBytes = version >= 67u ? 5u : 0u;
+    // version 69 the fork's fields follow it (a U32 and a bool), so it is there when more than those remain.
+    const std::uint64_t forkTailBytes = version >= 69u ? 5u : 0u;
     if (version >= 63u && reader.Remaining() > forkTailBytes) {
         if (!reader.ReadBool()) throw std::runtime_error("RequestSerializer: a written emulated barycentrics flag is clear");
         if (!result.request.graphics.has_value()) throw std::runtime_error("RequestSerializer: emulated barycentrics without a graphics context");
         result.request.graphics->emulateBarycentrics = true;
     }
-    // The fork's fields, version 67 on (after upstream's 66). The fork's earlier versions 49, 54, 55, 63, 64 and 65
-    // (ours after upstream's 48, 53, 54, 62, 63 and 64) collide with upstream's and are read as upstream's.
-    if (version >= 67u) {
+    // The fork's fields, version 69 on (after upstream's 68). The fork's earlier versions 49, 54, 55, 63, 64, 65 and 67
+    // (ours after upstream's 48, 53, 54, 62, 63, 64 and 66) collide with upstream's and are read as upstream's.
+    if (version >= 69u) {
         result.request.target.subgroupStages = reader.ReadU32();
         result.request.target.meshAsCompute = reader.ReadBool();
     }
