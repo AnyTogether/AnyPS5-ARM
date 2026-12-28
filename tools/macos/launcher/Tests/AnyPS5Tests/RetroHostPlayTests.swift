@@ -531,12 +531,12 @@ final class RetroHostPlayTests: XCTestCase {
         XCTAssertEqual(model.toast?.text, "Screenshots and clips are not available yet for PS1 games in the emulator host.")
 
         // The PS1 emulator is not downloaded while a game plays in it.
-        let row = try XCTUnwrap(model.retroHostDownload.rows(uncheckedHost: false).first)
+        let row = try XCTUnwrap(model.retroHostDownload.rows(uncheckedHost: false, setUpBefore: false).first)
         guard case .action(_, let download) = row.kind else { return XCTFail("an action") }
         model.toast = nil
         download()
         XCTAssertFalse(model.retroHostDownload.downloading, "nothing is asked of GitHub")
-        XCTAssertEqual(model.toast?.text, "Close the PS1 game first, then download the emulator")
+        XCTAssertEqual(model.toast?.text, "Close the game first, then change the emulator")
     }
 
     func testAnotherGameStartingWithThePs1TileStillSelectedEndsTheKeptHost() async throws {
