@@ -271,6 +271,9 @@ struct RootView: View {
         case .updateRequired:
             SidePanel(title: TK.text(.updateRequiredTitle), subtitle: model.updateRequired.map { TK.format(.updateRequiredSubtitle, $0.minimum) })
                 .transition(.move(edge: .trailing).combined(with: .opacity))
+        case .emulator:
+            SidePanel(title: model.emulatorPage.label, subtitle: TRetro.text(.retroEmulators))
+                .transition(.move(edge: .trailing).combined(with: .opacity))
         case .friends:
             SidePanel(title: T.text(.friendsTitle), subtitle: model.togetherUser.map { "@\($0.handle) · \(T.format(.friendsOnlineCount, model.friendsOnline))" })
                 .transition(.move(edge: .trailing).combined(with: .opacity))

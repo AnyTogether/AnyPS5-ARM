@@ -1078,6 +1078,12 @@ extension AppModel {
                 return true
             }
             return panelCommand(command)
+        case .emulator:
+            if command == .back || command == .options {
+                closeEmulator()
+                return true
+            }
+            return panelCommand(command)
         case .friends, .party:
             // The party's chat while it has the focus, or a message's menu over it.
             if overlay == .party, partyChatShown, partyChatFocused || messageActions.menu != nil {

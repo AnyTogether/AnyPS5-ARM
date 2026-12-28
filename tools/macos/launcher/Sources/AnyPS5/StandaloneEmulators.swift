@@ -84,24 +84,12 @@ extension AppModel {
                  kind: .toggle(listsRetroGames) { [weak self] value in self?.setRetroLibrary(value) })
     }
 
-    /// Settings › Emulators, shown while Emulator games is on.
-    func standaloneEmulatorSettings() -> PanelCategory {
-        var rows = RetroPlatform.allCases.map { platform in
-            PanelRow(id: "retro-\(platform.rawValue)", title: platform.emulator, detail: chosenEmulator(platform) ?? TRetro.text(.retroChooseExecutable), symbol: "app.dashed",
-                     kind: .action(destructive: false) { [weak self] in self?.chooseStandaloneEmulator(platform) })
-        }
-        rows += retroHostSettingsRows()
-        rows.append(PanelRow(id: "retro-show-folders", title: TRetro.text(.retroShowFolders), symbol: "folder",
-                             kind: .toggle(showsRetroFolders) { [weak self] value in self?.setShowRetroFolders(value) }))
-        return PanelCategory(id: "emulators", title: TRetro.text(.retroEmulators), symbol: "opticaldisc", rows: rows)
-    }
-
-    /// A disc's own settings: its emulator and its log, nothing of a PS5 game's. Stop while it
+    /// A disc's own settings: its console's emulator page and its log, nothing of a PS5 game's. Stop while it
     /// plays, as every game's settings have it here.
     func retroGameRows(_ game: Game, _ disc: RetroDisc) -> [PanelRow] {
         var rows = [
-            PanelRow(id: "retro-emulator", title: disc.platform.emulator, detail: chosenEmulator(disc.platform), symbol: "app.dashed",
-                     kind: .action(destructive: false) { [weak self] in self?.chooseStandaloneEmulator(disc.platform) }),
+            PanelRow(id: "retro-emulator", title: TRetro.text(.retroEmulators), detail: emulatorStatus(disc.platform), symbol: "opticaldisc",
+                     kind: .action(destructive: false) { [weak self] in self?.openEmulator(disc.platform) }),
             PanelRow(id: "log", title: T.text(.openLog), symbol: "doc.text", kind: .action(destructive: false) { [weak self] in self?.openLog(game) }),
         ]
         // In the emulator host the keyboard plays too, with the keys of the game's Controls.

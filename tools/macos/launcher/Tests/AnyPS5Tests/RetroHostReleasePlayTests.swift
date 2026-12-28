@@ -103,7 +103,7 @@ final class RetroHostReleasePlayTests: XCTestCase {
         XCTAssertEqual(model.toast?.text, "The PS1 emulator did not pass its check. Download it again in Settings › Emulators")
         XCTAssertTrue(opened().isEmpty, "no host started")
         XCTAssertNil(model.retroPlay)
-        let row = try XCTUnwrap(model.standaloneEmulatorSettings().rows.first { $0.id == "retro-host-download" })
+        let row = try XCTUnwrap(model.emulatorRows(.ps1).first { $0.id == "retro-host-download" })
         XCTAssertEqual(row.title, "Download the PS1 emulator")
         XCTAssertEqual(row.detail, "Its files did not pass their check before the last game. Select to download it again.")
     }
@@ -142,7 +142,7 @@ final class RetroHostReleasePlayTests: XCTestCase {
         let (model, game, opened) = try await launcher()
         model.retroHostDownload.installing = true
         model.play(game)
-        XCTAssertEqual(model.toast?.text, "The PS1 emulator is being updated. Try again in a moment")
+        XCTAssertEqual(model.toast?.text, "The emulator is being updated. Try again in a moment")
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(opened().isEmpty)
         XCTAssertNil(model.retroPlay)

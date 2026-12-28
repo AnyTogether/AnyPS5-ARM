@@ -132,8 +132,8 @@ extension AppModel {
     /// while PS2 discs play in the host.
     var retroHostListsPs2: Bool { listsRetroGames && playsInHost(.ps2) }
 
-    /// Settings › Emulators › Run PS2 games in the separate host; the library is scanned again, as
-    /// it lists PS2 cue sheets only while the host plays PS2 discs.
+    /// Has PS2 games play in the host, or in the emulator chosen instead; the library is scanned
+    /// again, as it lists PS2 cue sheets only while the host plays PS2 discs.
     func setRetroHostPs2(_ enabled: Bool) {
         guard (preferences.retroHostPs2 == true) != enabled else { return }
         preferences.retroHostPs2 = enabled ? true : nil
@@ -156,33 +156,24 @@ extension AppModel {
     /// no longer held: before the host is replaced by a download.
     func stopKeptRetroHost() async { await retroHostKeeper.shutdown() }
 
-    /// Settings › Emulators › Run PS1 games in the separate host.
+    /// Has PS1 games play in the host, or in the emulator chosen instead; on, the PS1 emulator
+    /// counts as set up (`Preferences.retroHostPs1SetUp`).
     func setRetroHostPs1(_ enabled: Bool) {
-        guard (preferences.retroHostPs1 == true) != enabled else { return }
-        preferences.retroHostPs1 = enabled ? true : nil
+        guard (preferences.retroHostPs1 == true) != enabled || (enabled && preferences.retroHostPs1SetUp != true) else { return }
+        var changed = preferences
+        changed.retroHostPs1 = enabled ? true : nil
+        if enabled { changed.retroHostPs1SetUp = true }
+        preferences = changed
         scheduleRetroHostCheck()
     }
 
-    /// Settings › Emulators' rows of the host once one is found: the setting and the BIOS folder;
-    /// then the same two for PS2 where the host has LRPS2 beside it, with the row that removes the
-    /// PS2 emulator.
-    func retroHostPlayRows() -> [PanelRow] {
-        guard retroHostInstall != nil else { return [] }
-        var rows = [PanelRow(id: "retro-host-ps1", title: TRetro.text(.retroHostPs1), detail: TRetro.text(.retroHostPs1Detail), symbol: "opticaldisc",
-                             kind: .toggle(preferences.retroHostPs1 == true) { [weak self] value in self?.setRetroHostPs1(value) })]
-        if preferences.retroHostPs1 == true {
-            rows.append(PanelRow(id: "retro-host-bios", title: TRetro.text(.retroHostBiosFolder), detail: TRetro.text(.retroHostBiosFolderDetail),
-                                 symbol: "folder", kind: .action(destructive: false) { [weak self] in self?.openRetroBiosFolder() }))
-        }
-        // PS2 under them, only where the host has LRPS2 beside it.
-        guard retroHostInstall?.ps2Core != nil else { return rows }
-        rows.append(PanelRow(id: "retro-host-ps2", title: TRetro.text(.retroHostPs2), detail: TRetro.text(.retroHostPs2Detail), symbol: "opticaldisc",
-                             kind: .toggle(preferences.retroHostPs2 == true) { [weak self] value in self?.setRetroHostPs2(value) }))
-        if preferences.retroHostPs2 == true {
-            rows.append(PanelRow(id: "retro-host-ps2-bios", title: TRetro.text(.retroHostPs2BiosFolder), detail: TRetro.text(.retroHostPs2BiosFolderDetail),
-                                 symbol: "folder", kind: .action(destructive: false) { [weak self] in self?.openRetroBiosFolder(ps2: true) }))
-        }
-        return rows + retroHostDownload.ps2.removeRows(uncheckedHost: retroHostUnchecked != nil)
+    /// The PS1 emulator was removed: its page offers it again, and PS1 games no longer play in it.
+    func forgetRetroHostPs1() {
+        var changed = preferences
+        changed.retroHostPs1 = nil
+        changed.retroHostPs1SetUp = false
+        preferences = changed
+        scheduleRetroHostCheck()
     }
 
     /// Where the host looks for the PS1 BIOS: retro/system in the launcher's own folder.
@@ -200,20 +191,6 @@ extension AppModel {
     /// keeps its hyphens, so two games whose IDs differ only by one stay apart.
     func retroStatesFolder(_ game: Game, ps2: Bool) -> URL {
         retroFolder.appendingPathComponent("states/\(ps2 ? "ps2" : "ps1")/\(game.titleID)")
-    }
-
-    /// The folder the host looks for the PS1 BIOS in, or with `ps2` the one LRPS2 looks for the
-    /// PS2 BIOS in, made if it is not there yet, opened in Finder. The launcher never reads, checks
-    /// or copies a BIOS.
-    func openRetroBiosFolder(ps2: Bool = false) {
-        let folder = ps2 ? retroPs2BiosFolder : retroSystemFolder
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        } catch {
-            NSLog("[anyps5-launcher] emulator host: no BIOS folder: %@", String(describing: error))
-            return
-        }
-        if let openRetroFolder { openRetroFolder(folder) } else { NSWorkspace.shared.open(folder) }
     }
 
     // MARK: Starting
@@ -245,7 +222,7 @@ extension AppModel {
     private func playInHeldHost(_ game: Game, _ disc: RetroDisc, _ install: RetroHostInstall) async {
         let volume = Double(preferences.retroHostVolume ?? 100) / 100
         let muted = preferences.retroHostMuted == true
-        if install.checked, retroHostKeeper.keeps(program: install.host), !(await recheckKeptRetroHost(install)) { return }
+        if install.checked, retroHostKeeper.keeps(program: install.host), !(await recheckKeptRetroHost(install, ps2: disc.platform == .ps2)) { return }
         let kept = retroHostKeeper.take(program: install.host)
         let session: RetroHostSession
         if let kept {
@@ -254,7 +231,7 @@ extension AppModel {
         } else {
             var checked: RetroHostChecked?
             if install.checked {
-                guard let check = await checkRetroHost(install) else { return }
+                guard let check = await checkRetroHost(install, ps2: disc.platform == .ps2) else { return }
                 checked = check
                 if disc.platform == .ps2, check.ps2Core == nil {
                     check.release()
@@ -378,7 +355,7 @@ extension AppModel {
     /// host"), whose files then stay held until that host has exited. A host that fails them is
     /// not started: the player is told to download it again, and its row in Settings › Emulators
     /// offers it again.
-    private func checkRetroHost(_ install: RetroHostInstall) async -> RetroHostChecked? {
+    private func checkRetroHost(_ install: RetroHostInstall, ps2: Bool) async -> RetroHostChecked? {
         do {
             return try await retroHostDownload.store.check()
         } catch {
@@ -386,7 +363,7 @@ extension AppModel {
             let reason = failure?.message ?? String(describing: error)
             NSLog("[anyps5-launcher] emulator host: %@ failed its check%@: %@", install.host, failure?.file.map { " (\($0) failed)" } ?? "", reason)
             retroHostDownload.failedCheck(reason)
-            show(TRetro.text(.retroHostCheckFailed), symbol: "exclamationmark.triangle.fill")
+            show(TRetro.text(ps2 ? .retroHostPs2CheckFailed : .retroHostCheckFailed), symbol: "exclamationmark.triangle.fill")
             return nil
         }
     }
@@ -394,8 +371,8 @@ extension AppModel {
     /// The checks again before a kept signed host loads its next game: SwanStation is loaded again
     /// for every game, so it is checked again (a second check, let go at once; the host's own
     /// stays held). One that fails is shut down through the keeper, which a download waits for.
-    private func recheckKeptRetroHost(_ install: RetroHostInstall) async -> Bool {
-        guard let check = await checkRetroHost(install) else {
+    private func recheckKeptRetroHost(_ install: RetroHostInstall, ps2: Bool) async -> Bool {
+        guard let check = await checkRetroHost(install, ps2: ps2) else {
             Task { await retroHostKeeper.shutdown() }
             return false
         }
@@ -532,7 +509,7 @@ extension AppModel {
 
     /// What a command does while a game plays in the host; false when it is not the game's to
     /// take. On the game's own screen the controller is the game's: only PS acts (its menu). Its
-    /// error screen goes back to the library, and offers the BIOS folder for a missing BIOS.
+    /// error screen goes back to the library, and asks for the file of a missing BIOS.
     func retroCommand(_ command: Command) -> Bool {
         guard let play = retroPlay else { return false }
         // Create (Share): screenshots and clips take nothing of a game in the host yet.
@@ -545,9 +522,10 @@ extension AppModel {
             case .select, .back, .home:
                 Sounds.shared.play(.back)
                 Task { await closeRetroGame() }
-            case .options where Self.retroBiosFolderOf(problem) != nil:
+            case .options:
+                guard let console = Self.retroBiosNeeded(problem) else { break }
                 Sounds.shared.play(.select)
-                openRetroBiosFolder(ps2: problem == .retroHostPs2BiosDetail)
+                chooseRetroBios(console)
             default:
                 break
             }
@@ -1304,12 +1282,12 @@ extension AppModel {
         return retroHostErrorKey(status.errorCode, ps2: ps2) ?? (host.failure == nil ? nil : .retroHostOtherDetail)
     }
 
-    /// The words of the BIOS folder a problem sends the player to, on its error screen's options
-    /// key: the PS1 or the PS2 BIOS folder for a missing BIOS; nil for any other problem.
-    static func retroBiosFolderOf(_ problem: TRetro.Key?) -> TRetro.Key? {
+    /// The console whose BIOS a problem asks the player for, on its error screen's options key; nil
+    /// for any other problem.
+    static func retroBiosNeeded(_ problem: TRetro.Key?) -> RetroPlatform? {
         switch problem {
-        case .retroHostBiosDetail: return .retroHostBiosFolder
-        case .retroHostPs2BiosDetail: return .retroHostPs2BiosFolder
+        case .retroHostBiosDetail: return .ps1
+        case .retroHostPs2BiosDetail: return .ps2
         default: return nil
         }
     }

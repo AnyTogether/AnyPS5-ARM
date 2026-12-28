@@ -16,24 +16,20 @@ struct HomeTile: Equatable, Identifiable {
     }
 }
 
-/// Settings › Emulators › Show as folders, as on Windows and Linux: the games of a console whose
-/// emulator is chosen gather in one tile after the other games. Selected, the folder shows its
+/// Settings › Emulators › Show as folders, as on Windows and Linux: a console's games gather in one
+/// tile after the other games, whether its emulator is set up yet or not. Selected, the folder shows its
 /// games in a row under it; Down or Select goes into that row, Up or Back comes out of it. With
 /// the setting off, or no disc in the library, Home's row is the games as ever.
 extension AppModel {
-    private func groupsHomePlatform(_ platform: RetroPlatform) -> Bool {
-        showsRetroFolders && retroPlayable(platform)
-    }
-
     /// The folder whose row of games has the selection.
     var activeHomeRetroFolder: RetroPlatform? {
-        guard let folder = homeRetroFolder, selectedGame?.retro?.platform == folder, groupsHomePlatform(folder) else { return nil }
+        guard let folder = homeRetroFolder, selectedGame?.retro?.platform == folder, showsRetroFolders else { return nil }
         return folder
     }
 
     /// The folder the selection is on, closed.
     var selectedHomeFolder: RetroPlatform? {
-        guard let platform = selectedGame?.retro?.platform, activeHomeRetroFolder == nil, groupsHomePlatform(platform) else { return nil }
+        guard let platform = selectedGame?.retro?.platform, activeHomeRetroFolder == nil, showsRetroFolders else { return nil }
         return platform
     }
 
@@ -47,17 +43,12 @@ extension AppModel {
     var homeTiles: [HomeTile] {
         var titles: [HomeTile] = []
         var folders: [RetroPlatform: Int] = [:]
-        var grouped: [RetroPlatform: Bool] = [:]
         for (index, game) in games.enumerated() {
-            if let platform = game.retro?.platform {
-                let groups = grouped[platform] ?? groupsHomePlatform(platform)
-                grouped[platform] = groups
-                if groups {
-                    if folders[platform] == nil { folders[platform] = index }
-                    continue
-                }
+            if let platform = game.retro?.platform, showsRetroFolders {
+                if folders[platform] == nil { folders[platform] = index }
+            } else {
+                titles.append(HomeTile(gameIndex: index, game: game))
             }
-            titles.append(HomeTile(gameIndex: index, game: game))
         }
         return titles + RetroPlatform.allCases.compactMap { platform in folders[platform].map { HomeTile(gameIndex: $0, folder: platform, game: games[$0]) } }
     }
