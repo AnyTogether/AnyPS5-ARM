@@ -92,7 +92,7 @@ Linux engine needs a newer glibc than the system has) and for no newer libstdc++
 ```sh
 sudo apt-get install -y g++-12 cmake ninja-build pkg-config python3 git zip \
     libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-    libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev
+    libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev libudev-dev
 git clone --recurse-submodules https://github.com/AnyTogether/AnyPS5-ARM.git ~/AnyPS5-ARM && cd ~/AnyPS5-ARM
 git checkout <release commit> && git submodule update --init --recursive
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
