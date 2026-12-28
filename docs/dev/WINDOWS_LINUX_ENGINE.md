@@ -59,7 +59,7 @@ names a commit of its own with no parents, so `git describe` on main never finds
 version the launchers read: neither launcher offers it as an update, and the Mac's engine picker
 does not list it. AnyPS5 Desktop offers it in its engine settings on the Nightly update channel,
 once it is signed (`tools/release/sign_nightly.sh <tag>`, or `nightly_mac.sh`, which signs the
-upstream nightlies of the last two days).
+newest upstream nightly of the last 7 days).
 
 A release tag still builds its own archives. They cannot be taken from a nightly of the same
 commit: the relinker carries `git describe` (`relinker --version`), which is the nightly's tag

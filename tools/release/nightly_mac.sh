@@ -6,11 +6,11 @@
 #     tools/release/nightly_mac.sh [--dry-run] [<tag>]
 #     tools/release/nightly_mac.sh --install
 #
-# Without <tag> it signs what is not signed yet of:
-#   - the upstream nightlies of today or yesterday (UTC): upstream-nightly.<YYYYMMDD>.<commit>
-#   - AnyPS5 Desktop's of today or yesterday (AnyTogether/AnyPS5-Desktop,
-#     v<next>-nightly.<YYYYMMDD>.<n>)
-#   - the newest AnyPS5-ARM nightly of today or yesterday (v<next>-arm-nightly.<YYYYMMDD>.<n>)
+# Without <tag> it signs, unless they are signed already, the newest of the last 7 days (UTC) of:
+#   - the upstream nightlies: upstream-nightly.<YYYYMMDD>.<commit>
+#   - AnyPS5 Desktop's (AnyTogether/AnyPS5-Desktop, v<next>-nightly.<YYYYMMDD>.<n>)
+#   - the AnyPS5-ARM nightlies (v<next>-arm-nightly.<YYYYMMDD>.<n>)
+# When a run fails or is skipped, the runs after it try again.
 # With a <tag> of any of these it signs only that one. A nightly is signed when SHA256SUMS lists
 # every file of it; otherwise sign_nightly.sh signs it and verify.sh checks the signature. An
 # AnyPS5-ARM nightly without the Mac files (CI's macOS job failed) is signed as it is, for Windows
@@ -201,6 +201,12 @@ sign_only() {  # <tag> <repository> <what it is>
     log "signed $what: https://github.com/$release_repo/releases/tag/$tag"
 }
 
+newest() {  # <repository> <tag pattern>: the newest published pre-release whose tag matches
+    gh api "repos/$1/releases?per_page=40" --jq "
+        [.[] | select(.draft | not) | select(.prerelease) | select(.tag_name | test(\"$2\"))]
+        | sort_by(.created_at) | last | .tag_name // empty"
+}
+
 case "$tag" in
     upstream-nightly.*)
         sign_only "$tag" "$slug" "upstream nightly" || exit 1 ;;
@@ -209,29 +215,21 @@ case "$tag" in
     v*-nightly.*)
         sign_only "$tag" "$desktop_slug" "AnyPS5 Desktop nightly" || exit 1 ;;
     '')
-        today="$(date -u +%Y%m%d)"
-        yesterday="$(date -u -v-1d +%Y%m%d)"
-        upstream_tags="$(gh api "repos/$slug/releases?per_page=40" --jq "
-            [.[] | select(.draft | not) | select(.prerelease)
-                 | select(.tag_name | test(\"^upstream-nightly\\\\.($today|$yesterday)\\\\.[0-9a-f]+\$\"))]
-            | sort_by(.created_at) | .[].tag_name")" || upstream_tags=""
-        [ -n "$upstream_tags" ] || log "no upstream nightly of $today or $yesterday (UTC) to sign"
-        for upstream_tag in $upstream_tags; do
+        days="$(for ago in 0 1 2 3 4 5 6; do date -u -v-"$ago"d +%Y%m%d; done | paste -sd '|' -)"
+        upstream_tag="$(newest "$slug" "^upstream-nightly\\\\.($days)\\\\.[0-9a-f]+\$")" || upstream_tag=""
+        if [ -z "$upstream_tag" ]; then
+            log "no upstream nightly of the last 7 days to sign"
+        else
             sign_only "$upstream_tag" "$slug" "upstream nightly" || log "upstream nightly $upstream_tag is left unsigned; the next run tries again"
-        done
-        desktop_tags="$(gh api "repos/$desktop_slug/releases?per_page=40" --jq "
-            [.[] | select(.draft | not) | select(.prerelease)
-                 | select(.tag_name | test(\"^v[0-9.]+-nightly\\\\.($today|$yesterday)\\\\.[0-9]+\$\"))]
-            | sort_by(.created_at) | .[].tag_name")" || desktop_tags=""
-        [ -n "$desktop_tags" ] || log "no AnyPS5 Desktop nightly of $today or $yesterday (UTC) to sign"
-        for desktop_tag in $desktop_tags; do
+        fi
+        desktop_tag="$(newest "$desktop_slug" "^v[0-9.]+-nightly\\\\.($days)\\\\.[0-9]+\$")" || desktop_tag=""
+        if [ -z "$desktop_tag" ]; then
+            log "no AnyPS5 Desktop nightly of the last 7 days to sign"
+        else
             sign_only "$desktop_tag" "$desktop_slug" "AnyPS5 Desktop nightly" || log "AnyPS5 Desktop nightly $desktop_tag is left unsigned; the next run tries again"
-        done
-        nightly_tag="$(gh api "repos/$slug/releases?per_page=40" --jq "
-            [.[] | select(.draft | not) | select(.prerelease)
-                 | select(.tag_name | test(\"^v[0-9.]+-arm-nightly\\\\.($today|$yesterday)\\\\.[0-9]+\$\"))]
-            | sort_by(.created_at) | last | .tag_name // empty")"
-        [ -n "$nightly_tag" ] || { log "no nightly of $today or $yesterday (UTC): nothing to do"; exit 0; }
+        fi
+        nightly_tag="$(newest "$slug" "^v[0-9.]+-arm-nightly\\\\.($days)\\\\.[0-9]+\$")"
+        [ -n "$nightly_tag" ] || { log "no nightly of the last 7 days: nothing to do"; exit 0; }
         sign_only "$nightly_tag" "$slug" nightly || exit 1 ;;
     *) die "$tag is not a nightly tag (v<next>-arm-nightly.<YYYYMMDD>.<n>, upstream-nightly.<YYYYMMDD>.<commit> or AnyPS5 Desktop's v<next>-nightly.<YYYYMMDD>.<n>)" ;;
 esac
