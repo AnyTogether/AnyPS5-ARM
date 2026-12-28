@@ -82,9 +82,9 @@ final class ReleaseHold: @unchecked Sendable {
 }
 
 /// The PS2 emulator, LRPS2, as a download of its own beside the signed host, as on Windows and
-/// Linux (AnyPS5 Desktop's test/ui/retro_host_ps2_test.dart, "the signed release"): no PS2 rows on
-/// 1.0.0, the offer right under the host's row on 1.1.0, added, moved with an update and gone with
-/// a release without it, removed again, and neither added nor removed while a game plays.
+/// Linux (AnyPS5 Desktop's test/ui/retro_host_ps2_test.dart, "the signed release"): offered on its
+/// own page alone, set up with or without the PS1 emulator, moved with an update and kept from a
+/// release without it, removed again, and neither added nor removed while a game plays.
 @MainActor
 final class RetroHostPs2DownloadTests: XCTestCase {
     private var made: [URL] = []
@@ -163,7 +163,7 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         return Launcher(model: model, ps1: ps1, opened: { opened }, hold: hold)
     }
 
-    private func row(_ model: AppModel, _ id: String) -> PanelRow? { model.standaloneEmulatorSettings().rows.first { $0.id == id } }
+    private func row(_ model: AppModel, _ id: String) -> PanelRow? { model.emulatorRows(.ps2).first { $0.id == id } }
 
     private func select(_ row: PanelRow?) throws {
         guard case .action(_, let run) = try XCTUnwrap(row).kind else { return XCTFail("no action") }
@@ -186,7 +186,7 @@ final class RetroHostPs2DownloadTests: XCTestCase {
 
     private func addPs2(_ model: AppModel) async throws {
         model.retroHostDownload.ps2.add()
-        try await settle({ !model.retroHostDownload.ps2.downloading }, "the PS2 emulator added")
+        try await settle({ !model.retroHostDownload.ps2.downloading && !model.retroHostDownload.downloading }, "the PS2 emulator added")
     }
 
     /// The PS1 disc as the library lists it now.
@@ -222,14 +222,13 @@ final class RetroHostPs2DownloadTests: XCTestCase {
 
     // MARK: The signed release
 
-    func test100WithoutAnLrps2PackageShowsNoPs2RowsAndIsCheckedForSwanStationAlone() async throws {
+    func test100WithoutAnLrps2PackageIsCheckedForSwanStationAloneAndPs2CanStillBeSetUp() async throws {
         let launcher = try await launcher(.release100)
         let model = launcher.model
         model.setRetroHostPs2(true)
         XCTAssertNil(model.retroHostInstall?.ps2Core)
-        for id in ["retro-host-ps2-download", "retro-host-ps2", "retro-host-ps2-bios", "retro-host-ps2-remove"] {
-            XCTAssertNil(row(model, id), id)
-        }
+        XCTAssertEqual(row(model, "retro-host-ps2-download")?.title, "Download the PS2 emulator")
+        XCTAssertNil(row(model, "retro-host-ps2-remove"))
         let checked = try await model.retroHostDownload.store.check()
         defer { checked.release() }
         XCTAssertNil(checked.ps2Core)
@@ -242,10 +241,8 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         let install = try XCTUnwrap(model.retroHostInstall)
         XCTAssertTrue(install.checked)
         XCTAssertEqual(install.ps2Core, model.retroHostRoot.appendingPathComponent("host/pcsx2_libretro.dylib").path)
-        XCTAssertNotNil(row(model, "retro-host-ps2"))
         XCTAssertEqual(row(model, "retro-host-ps2-download")?.title, "PS2 emulator 1.1.0")
-        XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail,
-                       "Signed, and checked before every game. It updates with the PS1 emulator. Select to look for an update.")
+        XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail, "Signed, and checked before every game. Select to look for an update.")
         XCTAssertNotNil(row(model, "retro-host-ps2-remove"))
         let game = try XCTUnwrap(model.games.first { $0.retro?.platform == .ps2 })
         model.selected = try XCTUnwrap(model.games.firstIndex(of: game))
@@ -273,31 +270,27 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         XCTAssertTrue(launcher.opened().isEmpty)
     }
 
-    func testOneWhoseLrps2PackageIsNotAddedOffersItBesideTheHostAndShowsNoOtherPs2Row() async throws {
+    func testOneWhoseLrps2PackageIsNotAddedOffersItOnThePs2PageAlone() async throws {
         let launcher = try await launcher(.lrps2Host)
         let model = launcher.model
-        model.setRetroHostPs2(true)
         XCTAssertNil(model.retroHostInstall?.ps2Core)
-        let ids = model.standaloneEmulatorSettings().rows.map(\.id)
-        XCTAssertEqual(ids.firstIndex(of: "retro-host-ps2-download"), ids.firstIndex(of: "retro-host-download").map { $0 + 1 })
+        XCTAssertEqual(model.emulatorRows(.ps2).map(\.id), ["retro-host-ps2-download", "emulator-bios", "retro-ps2"])
+        XCTAssertFalse(model.emulatorRows(.ps1).contains { $0.title.contains("PS2") })
         let offer = try XCTUnwrap(row(model, "retro-host-ps2-download"))
         XCTAssertEqual(offer.title, "Download the PS2 emulator")
-        XCTAssertEqual(offer.detail, "Plays PS2 games in this window with LRPS2. It comes from the same signed release as the PS1 emulator, updates with it and is checked before every game. Nothing downloads until you select this.")
-        for id in ["retro-host-ps2", "retro-host-ps2-bios", "retro-host-ps2-remove"] {
-            XCTAssertNil(row(model, id), id)
-        }
+        XCTAssertEqual(offer.detail, "The AnyPS5 emulator host with LRPS2, to play PS2 games in this window. Its files are signed and checked before every game. Nothing is downloaded until you select this.")
         XCTAssertFalse(model.playsInHost(.ps2))
         XCTAssertTrue(RetroHostTestGitHub.requests.isEmpty, "nothing downloaded unasked")
     }
 
     // MARK: Downloaded
 
-    func testThePs2EmulatorIsAddedOnItsOwnMovesWithTheHostAndGoesWithAReleaseWithoutIt() async throws {
+    func testThePs2EmulatorIsAddedOnItsOwnMovesWithTheHostAndKeepsItFromAReleaseWithoutIt() async throws {
         var published: [(tag: String, files: [String: Data])] = [("v1.1.0", try RetroHostTestRelease.files(ps2: true))]
         try RetroHostTestGitHub.publish(published)
         let launcher = try await launcher(.none)
         let model = launcher.model
-        XCTAssertNil(row(model, "retro-host-ps2-download"), "no host yet")
+        XCTAssertNotNil(row(model, "retro-host-ps2-download"), "offered with no host yet")
 
         try await downloadHost(model)
         XCTAssertEqual(model.toast?.text, "PS1 emulator 1.1.0 is ready")
@@ -313,11 +306,8 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         XCTAssertEqual(model.preferences.retroHostPs2, true, "the first PS2 emulator turns its games on")
         XCTAssertTrue(model.playsInHost(.ps2))
         XCTAssertTrue(lists(model, "Cue Racer.cue"), "scanned again once the host gained LRPS2")
-        XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail,
-                       "Signed, and checked before every game. It updates with the PS1 emulator. Select to look for an update.")
-        for id in ["retro-host-ps2", "retro-host-ps2-bios", "retro-host-ps2-remove"] {
-            XCTAssertNotNil(row(model, id), id)
-        }
+        XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail, "Signed, and checked before every game. Select to look for an update.")
+        XCTAssertNotNil(row(model, "retro-host-ps2-remove"))
 
         published.insert(("v1.1.1", try RetroHostTestRelease.files(version: "1.1.1", ps2: true)), at: 0)
         try RetroHostTestGitHub.publish(published)
@@ -332,15 +322,161 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         let kept = try keptFiles(model)
         published.insert(("v1.2.0", try RetroHostTestRelease.files(version: "1.2.0")), at: 0)
         try RetroHostTestGitHub.publish(published)
+        seen = RetroHostTestGitHub.requests.count
         try await downloadHost(model)
-        XCTAssertEqual(model.toast?.text,
-                       "PS1 emulator 1.2.0 is ready. This release has no PS2 emulator, so it was removed. Your PS2 BIOS, memory cards and save states stay.",
-                       "the player is told why")
+        XCTAssertEqual(model.toast?.text, "PS1 emulator 1.1.1 is up to date", "an update would remove PS2")
+        XCTAssertEqual(RetroHostTestGitHub.fetched(since: seen), [])
         assertKept(kept)
+        XCTAssertNotNil(model.retroHostInstall?.ps2Core)
+        XCTAssertTrue(model.playsInHost(.ps2))
+        XCTAssertTrue(lists(model, "Cue Racer.cue"))
+    }
+
+    /// The emulator of `platform` on the Mac (DuckStation, PCSX2), chosen in its page.
+    private func choose(_ model: AppModel, _ platform: RetroPlatform) throws {
+        let program = model.retroFolder.appendingPathComponent("emulators/\(platform.rawValue)")
+        try write(Data(), program)
+        model.preferences.retroEmulators = [platform.rawValue: program.path]
+    }
+
+    func testWithDuckStationChosenPs2SetUpAloneOffersThePs1EmulatorStillAndTakesTheHostAway() async throws {
+        try RetroHostTestGitHub.publish([("v1.1.0", try RetroHostTestRelease.files(ps2: true))])
+        let model = try await launcher(.none).model
+        try choose(model, .ps1)
+        try await addPs2(model)
+        let ps1 = model.emulatorRows(.ps1)
+        XCTAssertEqual(ps1.first?.title, "Download the PS1 emulator")
+        XCTAssertFalse(ps1.contains { ["retro-host-remove", "emulator-choice"].contains($0.id) })
+        XCTAssertEqual(model.emulatorStatus(.ps1), "Plays in DuckStation")
+
+        let folder = model.retroHostDownload.store.folder
+        let old = URL(fileURLWithPath: folder.path + ".old")
+        try write(Data(), old.appendingPathComponent("anyps5-retro-host"))
+        await model.retroHostDownload.ps2.remove()?.value
+        XCTAssertEqual(model.toast?.text, "The PS2 emulator was removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "PS1 plays in DuckStation")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path), "an older host left by an update would come back")
+        model.retroHostDownload.lookAgain()
+        XCTAssertNil(model.retroHostInstall)
+    }
+
+    func testWithDuckStationChosenRemovingPs1ShowsItRemovedWhilePs2KeepsTheHost() async throws {
+        try RetroHostTestGitHub.publish([("v1.1.0", try RetroHostTestRelease.files(ps2: true))])
+        let model = try await launcher(.none).model
+        try choose(model, .ps1)
+        try await addPs2(model)
+        model.retroHostDownload.setUp()
+        var ps1 = model.emulatorRows(.ps1)
+        XCTAssertEqual(ps1.first?.title, "PS1 emulator 1.1.0")
+        XCTAssertTrue(Set(ps1.map(\.id)).isSuperset(of: ["emulator-choice", "retro-host-remove"]))
+
+        await model.retroHostDownload.remove()?.value
+        XCTAssertEqual(model.toast?.text, "The PS1 emulator was removed")
+        ps1 = model.emulatorRows(.ps1)
+        XCTAssertEqual(ps1.first?.title, "Download the PS1 emulator")
+        XCTAssertFalse(ps1.contains { ["retro-host-remove", "emulator-choice"].contains($0.id) })
+        XCTAssertTrue(model.playsInHost(.ps2))
+        let saved = try JSONDecoder().decode(Preferences.self, from: try XCTUnwrap(model.preferences.encoded()))
+        XCTAssertEqual(saved.retroHostPs1SetUp, false, "kept as saved")
+    }
+
+    func testRemoveSelectedOnTheLastRowLeavesTheFocusOnARowThatTakesThePresses() async throws {
+        try RetroHostTestGitHub.publish([("v1.1.0", try RetroHostTestRelease.files(ps2: true))])
+        let model = try await launcher(.none).model
+        try await addPs2(model)
+        try choose(model, .ps2)
+        model.openEmulator(.ps2)
+        var rows = model.emulatorRows(.ps2)
+        XCTAssertEqual(rows.last?.id, "retro-host-ps2-remove")
+        model.focusRow(rows.count - 1, in: rows)
+        XCTAssertTrue(model.handle(.select))
+        try await settle({ model.toast?.text == "The PS2 emulator was removed" }, "removed")
+        rows = model.emulatorRows(.ps2)
+        let last = model.focusedRow(in: rows)
+        XCTAssertLessThan(last, rows.count)
+        XCTAssertTrue(rows[last].focusable)
+        XCTAssertTrue(model.handle(.up))
+        XCTAssertNotEqual(model.focusedRow(in: rows), last, "Up moves again")
+    }
+
+    func testPs2IsSetUpAloneNothingOfPs1IsTurnedOnOrSpokenOfAndRemovingItLeavesNothing() async throws {
+        try RetroHostTestGitHub.publish([("v1.1.0", try RetroHostTestRelease.files(ps2: true))])
+        let model = try await launcher(.none).model
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Not set up")
+        try select(row(model, "retro-host-ps2-download"))
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Downloading the PS2 emulator, 0%")
+        XCTAssertEqual(row(model, "retro-host-ps2-download")?.title, "Downloading the PS2 emulator, 0%")
+        XCTAssertEqual(model.emulatorStatus(.ps1), "Not set up")
+        try await settle({ !model.retroHostDownload.downloading }, "the PS2 emulator set up")
+        XCTAssertEqual(model.toast?.text, "PS2 emulator 1.1.0 is ready")
+        XCTAssertNil(model.preferences.retroHostPs1)
+        XCTAssertEqual(model.preferences.retroHostPs2, true)
+        XCTAssertTrue(model.playsInHost(.ps2))
+        XCTAssertFalse(model.playsInHost(.ps1))
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Add your PS2 BIOS to finish")
+        XCTAssertEqual(model.emulatorStatus(.ps1), "Not set up")
+        XCTAssertEqual(model.emulatorRows(.ps1).first?.title, "Download the PS1 emulator")
+        XCTAssertFalse(model.emulatorRows(.ps1).contains { $0.id == "retro-host-remove" })
+
+        await model.retroHostDownload.ps2.remove()?.value
+        XCTAssertEqual(model.toast?.text, "The PS2 emulator was removed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.retroHostDownload.store.folder.path), "no console uses the host")
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Not set up")
+    }
+
+    func testPs1SetUpAfterPs2DownloadsNothingMoreAndRemovingPs1LeavesPs2Playing() async throws {
+        try RetroHostTestGitHub.publish([("v1.1.0", try RetroHostTestRelease.files(ps2: true))])
+        let model = try await launcher(.none).model
+        try await addPs2(model)
+        let seen = RetroHostTestGitHub.requests.count
+        try select(model.emulatorRows(.ps1).first)
+        XCTAssertEqual(model.toast?.text, "PS1 emulator 1.1.0 is ready")
+        XCTAssertEqual(RetroHostTestGitHub.requests.count, seen)
+        XCTAssertTrue(model.playsInHost(.ps1))
+
+        await model.retroHostDownload.remove()?.value
+        XCTAssertEqual(model.toast?.text, "The PS1 emulator was removed")
+        XCTAssertFalse(model.playsInHost(.ps1))
+        XCTAssertTrue(model.playsInHost(.ps2))
+    }
+
+    func testANewestReleaseWithoutThePs2EmulatorInstallsNothingForPs2AndSaysSoOnItsPage() async throws {
+        try RetroHostTestGitHub.publish([("v1.2.0", try RetroHostTestRelease.files(version: "1.2.0"))])
+        let model = try await launcher(.none).model
+        try await addPs2(model)
+        XCTAssertEqual(model.toast?.text, "No signed PS2 emulator has been published yet. Try again later.")
+        XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail, "No signed PS2 emulator has been published yet. Try again later.")
+        XCTAssertNil(model.retroHostInstall)
+        XCTAssertEqual(model.emulatorRows(.ps1).first?.detail,
+                       "The AnyPS5 emulator host with SwanStation, to play PS1 games in this window. Its files are signed and checked before every game. Nothing is downloaded until you select this.")
+    }
+
+    func testAHostFromBeforeThePagesIsThePs1EmulatorsAndStaysWithoutPs2() async throws {
+        let model = try await launcher(.lrps2).model
+        model.setRetroHostPs2(true)
+        XCTAssertNil(model.preferences.retroHostPs1SetUp, "an older settings file does not say")
+        XCTAssertTrue(model.emulatorRows(.ps1).contains { $0.id == "retro-host-remove" })
+        await model.retroHostDownload.ps2.remove()?.value
+        XCTAssertEqual(model.preferences.retroHostPs1SetUp, true)
+        XCTAssertTrue(model.playsInHost(.ps1))
         XCTAssertNil(model.retroHostInstall?.ps2Core)
-        XCTAssertNil(row(model, "retro-host-ps2-download"), "the new release has no PS2 emulator")
-        XCTAssertEqual(model.preferences.retroHostPs2, true, "the setting is kept for a later host")
-        XCTAssertFalse(lists(model, "Cue Racer.cue"), "scanned again once the host lost LRPS2")
+    }
+
+    func testAfterRestoreAllEachEmulatorIsOfferedAgainAndTurnedOnWithoutADownload() async throws {
+        let model = try await launcher(.lrps2).model
+        model.setRetroHostPs2(true)
+        model.resetSettingsSection("emulators")
+        for (platform, title, toast) in [(RetroPlatform.ps1, "Download the PS1 emulator", "PS1 emulator 1.1.0 is ready"),
+                                         (.ps2, "Download the PS2 emulator", "PS2 emulator 1.1.0 is ready")] {
+            XCTAssertFalse(model.playsInHost(platform))
+            XCTAssertEqual(model.emulatorStatus(platform), "Not set up")
+            let offer = try XCTUnwrap(model.emulatorRows(platform).first)
+            XCTAssertEqual(offer.title, title)
+            try select(offer)
+            XCTAssertEqual(model.toast?.text, toast)
+            XCTAssertTrue(model.playsInHost(platform))
+        }
+        XCTAssertTrue(RetroHostTestGitHub.requests.isEmpty, "its files are here")
     }
 
     func testThePs2EmulatorIsRemovedAgainAndPs1GamesStillPlay() async throws {
@@ -364,9 +500,7 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         assertKept(kept)
         XCTAssertNil(model.retroHostInstall?.ps2Core)
         XCTAssertFalse(lists(model, "Cue Racer.cue"))
-        for id in ["retro-host-ps2", "retro-host-ps2-bios", "retro-host-ps2-remove"] {
-            XCTAssertNil(row(model, id), id)
-        }
+        XCTAssertNil(row(model, "retro-host-ps2-remove"))
         XCTAssertEqual(row(model, "retro-host-ps2-download")?.title, "Download the PS2 emulator", "offered again")
 
         _ = try await startPs1(launcher)
@@ -420,7 +554,7 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         XCTAssertNil(row(model, "retro-host-ps2-remove"), "nothing to select while the host changes")
 
         model.play(try ps1(model))
-        XCTAssertEqual(model.toast?.text, "The PS1 emulator is being updated. Try again in a moment")
+        XCTAssertEqual(model.toast?.text, "The emulator is being updated. Try again in a moment")
         XCTAssertEqual(launcher.opened().count, 1, "no new host started")
         XCTAssertTrue(FileManager.default.fileExists(atPath: ps2Core), "still waiting for the kept host")
 
@@ -456,9 +590,9 @@ final class RetroHostPs2DownloadTests: XCTestCase {
         let model = launcher.model
         try RetroHostTestGitHub.publish([("v1.1.1", try RetroHostTestRelease.files(version: "1.1.1", ps2: true))])
         try await addPs2(model)
-        XCTAssertEqual(model.toast?.text, "The PS2 emulator for this version was not found. Update the PS1 emulator, then try again.")
+        XCTAssertEqual(model.toast?.text, "No signed PS2 emulator has been published yet. Try again later.")
         XCTAssertEqual(row(model, "retro-host-ps2-download")?.detail,
-                       "The PS2 emulator for this version was not found. Update the PS1 emulator, then try again.")
+                       "No signed PS2 emulator has been published yet. Try again later.")
         XCTAssertNil(model.retroHostInstall?.ps2Core)
     }
 }

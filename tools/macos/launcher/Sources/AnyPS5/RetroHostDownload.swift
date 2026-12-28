@@ -5,8 +5,9 @@ import Foundation
 /// lib/ui/retro_host/retro_host_download_model.dart): Settings › Emulators offers it from the host
 /// repository's signed releases, the player selects it to download or update it, and it is
 /// checked on download and before every game (`RetroHostStore`). The PS2 emulator is a download of
-/// its own from the same release (`ps2`), which moves with the host. A debug build that runs the
-/// host `ANYPS5_RETRO_HOST` names offers none.
+/// its own from the same release (`ps2`): either can be set up first, or alone, and the player never
+/// has to know that they share a host. A debug build that runs the host `ANYPS5_RETRO_HOST` names
+/// offers none.
 @MainActor
 final class RetroHostDownloads {
     /// How far a download is: looking for the release, fetching its files, or checking them.
@@ -17,6 +18,15 @@ final class RetroHostDownloads {
         var total: Int64 = 0
 
         var fraction: Double { total > 0 ? min(1, Double(received) / Double(total)) : (phase == .checking ? 1 : 0) }
+    }
+
+    /// What the player is told of a download, by the emulator it is for.
+    private struct Words {
+        let upToDate, ready, notYet, failed: TRetro.Key
+
+        static let ps1 = Words(upToDate: .retroHostUpToDate, ready: .retroHostReady, notYet: .retroHostNotYet, failed: .retroHostDownloadFailed)
+        static let ps2 = Words(upToDate: .retroHostPs2UpToDate, ready: .retroHostPs2Ready, notYet: .retroHostPs2NotYet,
+                               failed: .retroHostPs2DownloadFailed)
     }
 
     unowned let app: AppModel
@@ -34,6 +44,20 @@ final class RetroHostDownloads {
         self.releases = releases
         self.configuration = configuration
         look()
+        hadPs1 = app.preferences.retroHostPs1 == true || installed != nil
+    }
+
+    /// Whether the PS1 emulator was set up as the launcher started, for a settings file from before
+    /// that was kept: a host here was then always the PS1 emulator's, and PS2 was added to it.
+    private var hadPs1 = false
+
+    /// Whether the PS1 emulator is set up (`Preferences.retroHostPs1SetUp`) and its host here.
+    var ps1SetUp: Bool { installed != nil && app.preferences.retroHostPs1SetUp ?? hadPs1 }
+
+    /// Keeps what an older settings file left unsaid before the host changes: afterwards a host here
+    /// no longer tells whose it is.
+    func keepPs1SetUp() {
+        if app.preferences.retroHostPs1SetUp == nil { app.preferences.retroHostPs1SetUp = hadPs1 }
     }
 
     /// The installed host to start, as `RetroHostStore.installed()` last found it; checked before
@@ -116,33 +140,68 @@ final class RetroHostDownloads {
     /// A game plays in a host, or one is starting.
     var hostInUse: Bool { starts > 0 || app.retroPlay != nil }
 
-    /// Downloads the newest signed host, or a newer one than the installed host, checks it and puts
-    /// it in place. Runs only when the player selected it; said to the player however it ends.
-    func download() {
-        guard task == nil, !ps2.busy, !closed, let releases, store.system != nil else { return }
-        if hostInUse { return app.show(TRetro.text(.retroHostDownloadCloseGame), symbol: "opticaldisc") }
-        error = nil
-        notYet = false
-        progress = Progress(phase: .looking)
-        app.objectWillChange.send()
-        task = Task { [weak self] in await self?.run(releases) }
+    /// The package of the emulator the download under way is for, whose row shows it; nil for PS1.
+    private(set) var asking: RetroHostCoreDownloads?
+
+    /// Sets up the PS1 emulator: the host downloaded, or, where the PS2 emulator's setup already
+    /// brought it, PS1 games only turned on.
+    func setUp() {
+        guard installed != nil, broken == nil else { return download(turnOn: true) }
+        app.setRetroHostPs1(true)
+        Sounds.shared.play(.unlocked)
+        app.show(TRetro.format(.retroHostReady, version.map { "\($0)" } ?? ""), symbol: "checkmark.circle.fill")
     }
 
-    private func run(_ releases: @Sendable () async throws -> [RetroHostUpstreamRelease]) async {
+    /// Downloads the newest signed host, or a newer one than the installed host, checks it and puts
+    /// it in place, with the packages added before. Runs only when the player selected it; said to
+    /// the player however it ends. It is the PS1 emulator's, which a first host turns on, or, with
+    /// `asking`, that package's: added in the same step, turned on, and spoken of instead of PS1.
+    /// With `turnOn` the emulator is turned on even where its files were there before, as when a
+    /// damaged one is set up again.
+    func download(asking: RetroHostCoreDownloads? = nil, turnOn: Bool = false) {
+        guard task == nil, !ps2.busy, !closed, let releases, store.system != nil else { return }
+        if hostInUse { return app.show(TRetro.text(.retroHostDownloadCloseGame), symbol: "opticaldisc") }
+        keepPs1SetUp()
+        self.asking = asking
+        ended(nil)
+        progress = Progress(phase: .looking)
+        app.objectWillChange.send()
+        task = Task { [weak self] in await self?.run(releases, turnOn: turnOn) }
+    }
+
+    /// How the last download ended, on the row of the emulator it was for.
+    private func ended(_ reason: String?, notYet: Bool = false) {
+        if let asking { return asking.ended(reason, notYet: notYet) }
+        error = reason
+        self.notYet = notYet
+    }
+
+    private func run(_ releases: @Sendable () async throws -> [RetroHostUpstreamRelease], turnOn: Bool) async {
         defer {
             installing = false
             placing = false
             task = nil
+            asking = nil
             progress = nil
             app.objectWillChange.send()
         }
+        let words = asking == nil ? Words.ps1 : Words.ps2
         let before = store.version
-        let cores = store.installedCores
+        let had = store.installedCores
+        let cores = asking.map { had.union([$0.core]) } ?? had
+        let adding = cores != had
         do {
             let release = RetroHostStore.newest(try await releases())
             let offered = release.flatMap { RetroHostVersion($0.version) }
-            if let before, broken == nil, let offered, offered <= before, await installedPassesCheck() {
-                return app.show(TRetro.format(.retroHostUpToDate, "\(before)"), symbol: "checkmark.circle.fill")
+            if let release, let offered {
+                // A newer release without the PS2 emulator added here is not taken: it would remove it.
+                let losesPs2 = had.contains(ps2.core) && !ps2.isIn(release, offered)
+                if let before, !adding, broken == nil, offered <= before || losesPs2, await installedPassesCheck() {
+                    return app.show(TRetro.format(words.upToDate, "\(before)"), symbol: "checkmark.circle.fill")
+                }
+                if adding, let asking, !asking.isIn(release, offered) {
+                    throw RetroHostDownloadError(.notAvailable, "\(release.tag) has no \(asking.core.name)")
+                }
             }
             try Task.checkCancellation()
             let store = self.store
@@ -179,27 +238,65 @@ final class RetroHostDownloads {
             }
             lookAgain()
             broken = nil
-            // The first host installed turns PS1 games in the host on: the player asked for it.
-            if before == nil { app.setRetroHostPs1(true) }
+            // Set up now: its games are turned on, which the player asked for.
+            if asking == nil {
+                if before == nil || turnOn { app.setRetroHostPs1(true) }
+            } else if adding || turnOn {
+                app.setRetroHostPs2(true)
+            }
             Sounds.shared.play(.unlocked)
-            let dropped = cores.subtracting(store.installedCores)
-            app.show(TRetro.format(dropped.contains(.lrps2) ? .retroHostPs2Dropped : .retroHostReady, "\(version)"), symbol: "checkmark.circle.fill")
+            let dropped = cores.subtracting(store.installedCores).contains(.lrps2)
+            app.show(dropped ? TRetro.text(.retroHostPs2Dropped) : TRetro.format(words.ready, "\(version)"), symbol: "checkmark.circle.fill")
         } catch let failure as RetroHostDownloadError {
             switch failure.kind {
             case .cancelled:
                 break
             case .notAvailable:
-                notYet = true
-                app.show(TRetro.text(.retroHostNotYet), symbol: "opticaldisc")
+                ended(nil, notYet: true)
+                app.show(TRetro.text(words.notYet), symbol: "opticaldisc")
             default:
-                error = failure.message
-                app.show(TRetro.format(.retroHostDownloadFailed, failure.message), symbol: "exclamationmark.triangle.fill")
+                ended(failure.message)
+                app.show(TRetro.format(words.failed, failure.message), symbol: "exclamationmark.triangle.fill")
             }
         } catch is CancellationError {
             // Stopped: what came is kept for the next try.
         } catch {
-            self.error = error.localizedDescription
-            app.show(TRetro.format(.retroHostDownloadFailed, error.localizedDescription), symbol: "exclamationmark.triangle.fill")
+            ended(error.localizedDescription)
+            app.show(TRetro.format(words.failed, error.localizedDescription), symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
+    /// Removes the PS1 emulator: PS1 games no longer play in it, and the host goes too unless the PS2
+    /// emulator runs on it. The PS1 BIOS, memory cards and save states stay. Gives the task that
+    /// removes it.
+    @discardableResult
+    func remove() -> Task<Void, Never>? {
+        guard installed != nil, !downloading, !installing, !ps2.busy, !closed else { return nil }
+        if hostInUse {
+            app.show(TRetro.text(.retroHostDownloadCloseGame), symbol: "opticaldisc")
+            return nil
+        }
+        installing = true
+        app.objectWillChange.send()
+        return Task { [weak self] in await self?.runRemove() }
+    }
+
+    private func runRemove() async {
+        defer {
+            installing = false
+            lookAgain()
+            app.objectWillChange.send()
+        }
+        do {
+            await app.stopKeptRetroHost()
+            if hostInUse { throw RetroHostDownloadError(.badLayout, TRetro.text(.retroHostDownloadCloseGame)) }
+            if installedCores.isEmpty { try store.remove() }
+            broken = nil
+            app.forgetRetroHostPs1()
+            app.show(TRetro.text(.retroHostRemoved), symbol: "checkmark.circle.fill")
+        } catch {
+            let message = (error as? RetroHostDownloadError)?.message ?? error.localizedDescription
+            app.show(TRetro.format(.retroHostRemoveFailed, message), symbol: "exclamationmark.triangle.fill")
         }
     }
 
@@ -226,30 +323,33 @@ final class RetroHostDownloads {
         ps2.cancel()
     }
 
-    /// Settings › Emulators' row for the download: one select to download the host, then how it
-    /// goes; once installed, its version, and a select looks for a newer one. Nothing where no host
-    /// can be downloaded, or the unchecked host `ANYPS5_RETRO_HOST` names is used.
-    func rows(uncheckedHost: Bool) -> [PanelRow] {
+    /// The PS1 page's first row: one select to set the emulator up, then how it goes; once set up
+    /// (`setUpBefore`: not only brought by the PS2 emulator's setup), its version, and a select looks
+    /// for a newer one. Nothing where no host can be downloaded, or the unchecked host
+    /// `ANYPS5_RETRO_HOST` names is used.
+    func rows(uncheckedHost: Bool, setUpBefore: Bool) -> [PanelRow] {
         guard offered, !uncheckedHost else { return [] }
-        if downloading {
+        if downloading, asking == nil {
             return [Self.progressRow(id: "retro-host-download", title: .retroHostDownloading, progress: progress, placing: placing) { [weak self] in
                 self?.cancel()
             }]
         }
-        let detail: String
-        if broken != nil {
-            detail = TRetro.text(.retroHostBrokenDetail)
-        } else if let error {
-            detail = error
-        } else if notYet {
-            detail = TRetro.text(.retroHostNotYet)
-        } else {
-            detail = TRetro.text(version == nil ? .retroHostDownloadDetail : .retroHostInstalledDetail)
+        if let version, broken == nil, setUpBefore {
+            return [PanelRow(id: "retro-host-download", title: TRetro.format(.retroHostInstalled, "\(version)"),
+                             detail: error ?? TRetro.text(notYet ? .retroHostNotYet : .retroHostInstalledDetail), symbol: "checkmark.seal",
+                             kind: .action(destructive: false) { [weak self] in self?.download() })]
         }
-        let title = version == nil || broken != nil ? TRetro.text(.retroHostDownload) : TRetro.format(.retroHostInstalled, "\(version!)")
-        return [PanelRow(id: "retro-host-download", title: title, detail: detail,
-                         symbol: version == nil || broken != nil ? "arrow.down.circle" : "checkmark.seal",
-                         kind: .action(destructive: false) { [weak self] in self?.download() })]
+        let detail = broken != nil && setUpBefore ? TRetro.text(.retroHostBrokenDetail)
+            : error ?? TRetro.text(notYet ? .retroHostNotYet : .retroHostDownloadDetail)
+        return [PanelRow(id: "retro-host-download", title: TRetro.text(.retroHostDownload), detail: detail, symbol: "arrow.down.circle",
+                         kind: .action(destructive: false) { [weak self] in self?.setUp() })]
+    }
+
+    /// The row that removes the PS1 emulator, once it is set up and nothing changes the host.
+    func removeRows(uncheckedHost: Bool) -> [PanelRow] {
+        guard !uncheckedHost, ps1SetUp, !downloading, !installing, !ps2.busy else { return [] }
+        return [PanelRow(id: "retro-host-remove", title: TRetro.text(.retroHostRemove), detail: TRetro.text(.retroHostRemoveDetail),
+                         symbol: "trash", kind: .action(destructive: true) { [weak self] in _ = self?.remove() })]
     }
 
     /// A Settings › Emulators row for an emulator download under way, the host's or a core
@@ -274,20 +374,5 @@ final class RetroHostDownloads {
         }
         return PanelRow(id: id, title: TRetro.format(title, Int((progress?.fraction ?? 0) * 100)), detail: detail,
                         symbol: "arrow.down.circle", kind: .action(destructive: false) { cancel() })
-    }
-}
-
-extension AppModel {
-    /// Settings › Emulators' rows for the emulator host: its download and, beside it, the PS2
-    /// emulator's download where the installed host's release has one, or the notice that this
-    /// build runs an unchecked host, as on Windows and Linux.
-    func retroHostSettingsRows() -> [PanelRow] {
-        let unchecked = retroHostUnchecked != nil
-        var rows = retroHostDownload.rows(uncheckedHost: unchecked) + retroHostDownload.ps2.rows(uncheckedHost: unchecked)
-        if unchecked {
-            rows.append(PanelRow(id: "retro-host-unchecked", title: TRetro.text(.retroHostUnchecked),
-                                 detail: TRetro.text(.retroHostUncheckedDetail), symbol: "flask", kind: .info(""), wraps: true))
-        }
-        return rows + retroHostPlayRows()
     }
 }

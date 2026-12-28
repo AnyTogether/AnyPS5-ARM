@@ -15,14 +15,17 @@ enum TRetro {
         case retroEmulators, retroSelectExecutable, retroChooseExecutable, retroEmulatorPickerFailed, retroShowFolders
         case retroGames, retroChooseEmulator, retroEmulatorNeeded
         case retroDiscMoved, retroEmulatorStartFailed, retroEmulatorExited
-        // The PS1 emulator host (RetroHostDownload.swift), Settings › Emulators.
+        // Settings › Emulators and each console's page (EmulatorPages.swift).
+        case emulatorNotSetUp, emulatorNeedsBios, emulatorReady, emulatorPlaysIn, emulatorBios
+        case emulatorBiosMissing, emulatorBiosAdded, emulatorBiosReady, emulatorBiosWrong, emulatorBiosFailed
+        case emulatorPlayGamesIn, emulatorThisWindow, emulatorUseInstead
+        // The PS1 emulator host (RetroHostDownload.swift), Settings › Emulators › PS1.
         case retroHostUnchecked, retroHostUncheckedDetail, retroHostDownload, retroHostDownloadDetail, retroHostInstalled
         case retroHostInstalledDetail, retroHostBrokenDetail, retroHostDownloading, retroHostProgress, retroHostLooking
         case retroHostChecking, retroHostNotYet, retroHostDownloadFailed, retroHostReady, retroHostUpToDate
-        case retroHostDownloadCloseGame
-        // A PS1 game in the emulator host (RetroHostPlay.swift): its setting, screens and menu.
-        case retroHostPs1, retroHostPs1Detail, retroHostUpdating, retroHostCheckFailed
-        case retroHostBiosFolder, retroHostBiosFolderDetail, retroHostControlsDetail, retroHostLoading
+        case retroHostDownloadCloseGame, retroHostRemove, retroHostRemoveDetail, retroHostRemoved, retroHostRemoveFailed
+        // A PS1 game in the emulator host (RetroHostPlay.swift): its screens and menu.
+        case retroHostUpdating, retroHostCheckFailed, retroHostControlsDetail, retroHostLoading
         case retroHostStopped, retroHostBack, retroHostBiosDetail, retroHostDiscDetail
         case retroHostCoreDetail, retroHostStalledDetail, retroHostDidNotStartDetail, retroHostFrameTooLargeDetail
         case retroHostExitedDetail, retroHostHungDetail, retroHostOtherDetail, retroHostOutdatedDetail
@@ -32,10 +35,9 @@ enum TRetro {
         case retroMenuAudioDetail, retroMenuController, retroMenuControllerDetail, retroMenuConsole
         case retroMenuConsoleDetail, retroMenuAdvanced, retroMenuAdvancedDetail
         // PS2 games in the emulator host, where it has LRPS2 beside it.
-        case retroHostPs2, retroHostPs2Detail, retroHostPs2BiosFolder, retroHostPs2BiosFolderDetail
-        case retroHostPs2BiosDetail, retroHostNoPs2Detail
+        case retroHostPs2BiosDetail, retroHostNoPs2Detail, retroHostPs2CheckFailed
         // The PS2 emulator as a download of its own beside the host (RetroHostCoreDownload.swift).
-        case retroHostPs2Download, retroHostPs2DownloadDetail, retroHostPs2Installed, retroHostPs2InstalledDetail
+        case retroHostPs2Download, retroHostPs2DownloadDetail, retroHostPs2Installed, retroHostPs2UpToDate
         case retroHostPs2Downloading, retroHostPs2NotYet, retroHostPs2DownloadFailed, retroHostPs2Ready
         case retroHostPs2Remove, retroHostPs2RemoveDetail, retroHostPs2Removed, retroHostPs2Dropped
         case retroHostPs2RemoveFailed, retroHostPs2CloseGame

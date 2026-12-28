@@ -65,7 +65,7 @@ final class RetroHostTestGitHub: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-/// Settings › Emulators' row for the PS1 emulator host, as on Windows and Linux (AnyPS5 Desktop's
+/// Settings › Emulators › PS1's row for the emulator host, as on Windows and Linux (AnyPS5 Desktop's
 /// test/ui/retro_host_release_play_test.dart): nothing downloaded unasked, the signed release
 /// downloaded, checked and installed from a fake GitHub, found up to date, offered again after a
 /// failed check, none published yet, and the debug build's unchecked host.
@@ -99,7 +99,7 @@ final class RetroHostDownloadTests: XCTestCase {
         return model
     }
 
-    private func rows(_ model: AppModel) -> [PanelRow] { model.standaloneEmulatorSettings().rows }
+    private func rows(_ model: AppModel) -> [PanelRow] { model.emulatorRows(.ps1) }
 
     private func hostRow(_ model: AppModel) throws -> PanelRow {
         try XCTUnwrap(rows(model).first { $0.id == "retro-host-download" }, "the download row")
@@ -115,11 +115,11 @@ final class RetroHostDownloadTests: XCTestCase {
         XCTAssertTrue(condition(), message)
     }
 
-    func testTheRowSitsAmongTheEmulatorsAndDownloadsNothingUnasked() throws {
+    func testTheRowIsThePagesFirstAndDownloadsNothingUnasked() throws {
         try RetroHostTestGitHub.publishFixture()
         let model = try model()
         let ids = rows(model).map(\.id)
-        XCTAssertEqual(ids, ["retro-ps1", "retro-ps2", "retro-ps3", "retro-host-download", "retro-show-folders"])
+        XCTAssertEqual(ids, ["retro-host-download", "emulator-bios", "retro-ps1"])
         let row = try hostRow(model)
         XCTAssertEqual(row.title, "Download the PS1 emulator")
         XCTAssertEqual(row.detail, "The AnyPS5 emulator host with SwanStation, to play PS1 games in this window. Its files are signed and checked before every game. Nothing is downloaded until you select this.")
@@ -184,7 +184,7 @@ final class RetroHostDownloadTests: XCTestCase {
         XCTAssertTrue(model.retroHostDownload.holdForStart())
         try select(try hostRow(model))
         XCTAssertFalse(model.retroHostDownload.downloading)
-        XCTAssertEqual(model.toast?.text, "Close the PS1 game first, then download the emulator")
+        XCTAssertEqual(model.toast?.text, "Close the game first, then change the emulator")
         model.retroHostDownload.releaseStart()
         try select(try hostRow(model))
         XCTAssertTrue(model.retroHostDownload.downloading)

@@ -199,9 +199,15 @@ final class EmulatorGamesTests: XCTestCase {
             var picked: URL?
             var asked: [String] = []
             model.pickEmulator = { title in asked.append(title); return picked }
-            // Select on a disc without its emulator asks for one.
+            // Select on a disc without its emulator opens its console's page, which asks for one.
             model.primaryAction(game)
+            XCTAssertEqual(model.overlay, .emulator)
+            XCTAssertEqual(model.emulatorPage, platform)
+            XCTAssertEqual(asked, [])
+            model.chooseStandaloneEmulator(platform)
             XCTAssertEqual(asked, ["Select the \(platform.emulator) executable"])
+            XCTAssertTrue(model.handle(.back))
+            XCTAssertNil(model.overlay, "Back goes Home, where it was opened")
             XCTAssertNil(model.preferences.retroEmulators?[platform.rawValue], "given up: nothing kept")
             let (app, program) = try application("\(platform.emulator).app", executable: emulator)
             picked = app
@@ -397,14 +403,35 @@ final class EmulatorGamesTests: XCTestCase {
         XCTAssertEqual(categories().suffix(2), ["emulators", "about"], "Settings › Emulators, before About")
         XCTAssertNil(model.toast, "turning it on announces no new games")
         let emulators = try XCTUnwrap(model.panelCategories().first { $0.id == "emulators" })
-        XCTAssertEqual(emulators.rows.map(\.id), ["retro-ps1", "retro-ps2", "retro-ps3", "retro-show-folders", "reset-emulators"])
-        XCTAssertEqual(emulators.rows.prefix(3).map(\.title), ["DuckStation", "PCSX2", "RPCS3"])
-        XCTAssertEqual(emulators.rows.first?.detail, "Choose an installed executable")
+        XCTAssertEqual(emulators.rows.map(\.id), ["emulator-ps1", "emulator-ps2", "emulator-ps3", "retro-show-folders", "reset-emulators"])
+        XCTAssertEqual(emulators.rows.prefix(3).map(\.title), ["PS1", "PS2", "PS3"])
+        XCTAssertEqual(emulators.rows.prefix(3).map(\.detail), ["Not set up", "Not set up", "Not set up"])
 
         model.setRetroLibrary(false)
         XCTAssertNil(model.preferences.retroLibrary)
         XCTAssertTrue(GameLibrary.sameListing(before, model.games))
         XCTAssertFalse(categories().contains("emulators"))
+    }
+
+    func testAConsolesPageGoesBackToTheSettingsRowItWasOpenedFrom() throws {
+        let (model, _) = try model()
+        model.setRetroLibrary(true)
+        model.open(.settings)
+        model.panelCategory = try XCTUnwrap(model.panelCategories().firstIndex { $0.id == "emulators" })
+        model.panelInRows = true
+        let rows = model.panelCategories()[model.panelCategory].rows
+        model.focusRow(try XCTUnwrap(rows.firstIndex { $0.id == "emulator-ps3" }), in: rows)
+        XCTAssertTrue(model.handle(.select))
+        XCTAssertEqual(model.overlay, .emulator)
+        XCTAssertEqual(model.emulatorPage, .ps3)
+        XCTAssertEqual(model.emulatorRows(.ps3).map(\.title), ["RPCS3"], "no emulator of the launcher's own, nor its BIOS")
+        XCTAssertEqual(model.emulatorRows(.ps3).first?.detail, "Choose an installed executable")
+
+        XCTAssertTrue(model.handle(.back))
+        XCTAssertEqual(model.overlay, .settings)
+        let back = model.panelCategories()[model.panelCategory].rows
+        XCTAssertEqual(back[model.focusedRow(in: back)].id, "emulator-ps3")
+        XCTAssertTrue(model.panelInRows)
     }
 
     func testADiscBesideOthersCountsOnlyItsOwnFiles() throws {
@@ -423,7 +450,7 @@ final class EmulatorGamesTests: XCTestCase {
 
     // MARK: Home
 
-    func testAConsoleFolderGroupsItsGamesOnlyOnceItsEmulatorIsChosen() throws {
+    func testAConsoleFolderGroupsItsGamesBeforeItsEmulatorIsSetUpToo() throws {
         let (model, root) = try model()
         for name in ["Game A", "Game B"] {
             let folder = root.appendingPathComponent(name)
@@ -431,10 +458,9 @@ final class EmulatorGamesTests: XCTestCase {
             try retroJSON(["platform": "ps2", "titleId": name.replacingOccurrences(of: " ", with: "").uppercased(), "name": name, "disc": "disc.iso"], in: folder)
         }
         model.setRetroLibrary(true)
+        XCTAssertTrue(model.homeTiles.allSatisfy { $0.folder == nil }, "off: the discs are tiles of their own")
         model.setShowRetroFolders(true)
-        XCTAssertTrue(model.homeTiles.allSatisfy { $0.folder == nil }, "no emulator yet: the discs are tiles of their own")
-
-        model.preferences.retroEmulators = ["ps2": try write(Data(), try scratch().appendingPathComponent("pcsx2")).path]
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Not set up")
         XCTAssertEqual(model.homeTiles.last?.folder, .ps2)
         XCTAssertEqual(model.homeTiles.count, 4, "three PS5 games and the PS2 folder")
         model.selectHomeTile(model.homeTiles.count - 1)

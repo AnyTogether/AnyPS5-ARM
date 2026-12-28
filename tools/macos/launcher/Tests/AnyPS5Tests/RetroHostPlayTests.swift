@@ -307,31 +307,57 @@ final class RetroHostPlayTests: XCTestCase {
 
     // MARK: Settings › Emulators
 
-    func testTheSettingShowsOnlyWhereAHostIsFoundAndOpensTheBiosFolder() throws {
+    func testThePs1PageOffersItsEmulatorThenChoosesWhatPs1GamesPlayIn() throws {
         let (none, _, _) = try launcher(host: false)
-        let ids = none.standaloneEmulatorSettings().rows.map(\.id)
-        XCTAssertFalse(ids.contains("retro-host-ps1"), "no host, no setting")
+        XCTAssertEqual(none.emulatorRows(.ps1).map(\.id), ["retro-host-download", "emulator-bios", "retro-ps1"], "no host, no choice")
+        XCTAssertEqual(none.emulatorRows(.ps1).last?.title, "Use DuckStation instead")
+        XCTAssertEqual(none.emulatorStatus(.ps1), "Not set up")
         XCTAssertEqual(none.state(of: try XCTUnwrap(none.games.first { $0.retro != nil })), .needsEmulator, "DuckStation as before")
 
         let (model, game, _) = try launcher(setting: false)
-        var rows = model.standaloneEmulatorSettings().rows
-        XCTAssertEqual(rows.map(\.id), ["retro-ps1", "retro-ps2", "retro-ps3", "retro-host-unchecked", "retro-host-ps1", "retro-show-folders"])
-        let toggle = try XCTUnwrap(rows.first { $0.id == "retro-host-ps1" })
-        XCTAssertEqual(toggle.title, "Run PS1 games in the separate host")
-        XCTAssertEqual(toggle.detail, "PS1 games play in this window through the AnyPS5 emulator host instead of DuckStation.")
+        let rows = model.emulatorRows(.ps1)
+        XCTAssertEqual(rows.map(\.id), ["retro-host-unchecked", "emulator-bios", "emulator-choice", "retro-ps1"])
+        let choice = try XCTUnwrap(rows.first { $0.id == "emulator-choice" })
+        XCTAssertEqual(choice.title, "Play PS1 games in")
         XCTAssertEqual(model.state(of: game), .needsEmulator)
-        guard case .toggle(false, let set) = toggle.kind else { return XCTFail("a switch, off") }
-        set(true)
+        guard case .choice(let options, 1, let set) = choice.kind else { return XCTFail("a choice, DuckStation selected") }
+        XCTAssertEqual(options, ["This window", "DuckStation"])
+        set(0)
         XCTAssertEqual(model.state(of: game), .installed(outdated: false), "a PS1 disc needs no DuckStation once it plays in the host")
-        rows = model.standaloneEmulatorSettings().rows
-        let bios = try XCTUnwrap(rows.first { $0.id == "retro-host-bios" })
-        XCTAssertEqual(bios.title, "PS1 BIOS folder")
-        var opened: [URL] = []
-        model.openRetroFolder = { opened.append($0) }
-        guard case .action(_, let open) = bios.kind else { return XCTFail("an action") }
-        open()
-        XCTAssertEqual(opened.map(\.path), [model.retroFolder.appendingPathComponent("system").path])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: model.retroFolder.appendingPathComponent("system").path), "made when it was not there")
+        XCTAssertEqual(model.emulatorStatus(.ps1), "Add your PS1 BIOS to finish")
+    }
+
+    func testTheBiosStepTakesThePlayersOwnFileAndSaysWhatIsWrongWithAnother() async throws {
+        let (model, _, _) = try launcher()
+        func row() throws -> PanelRow { try XCTUnwrap(model.emulatorRows(.ps1).first { $0.id == "emulator-bios" }) }
+        func select() throws {
+            guard case .action(_, let run) = try row().kind else { return XCTFail("an action") }
+            run()
+        }
+        XCTAssertEqual(try row().title, "PS1 BIOS")
+        XCTAssertEqual(try row().detail, "Not added yet. Select to choose your own BIOS file.")
+        let scratch = try XCTUnwrap(made.last).appendingPathComponent("chosen")
+        let wrong = scratch.appendingPathComponent("game.bin"), right = scratch.appendingPathComponent("scph1001.bin")
+        try write(Data(count: 1000), wrong)
+        try write(Data(count: 512 * 1024), right)
+
+        var picked: URL?
+        var asked: [String] = []
+        model.pickBios = { title in asked.append(title); return picked }
+        try select()
+        XCTAssertEqual(asked, ["PS1 BIOS"])
+        XCTAssertNil(model.toast, "given up")
+        picked = wrong
+        try select()
+        try await settle({ model.toast?.text == "That file is not a PS1 BIOS" }, "a wrong file is said to be one")
+        XCTAssertEqual(try row().detail, "Not added yet. Select to choose your own BIOS file.")
+        picked = right
+        try select()
+        try await settle({ model.toast?.text == "PS1 BIOS added" }, "the BIOS is added")
+        XCTAssertEqual(try row().detail, "Added: scph1001.bin")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: model.retroSystemFolder.appendingPathComponent("scph1001.bin").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: right.path), "copied, not moved")
+        XCTAssertEqual(model.emulatorStatus(.ps1), "Ready to play")
     }
 
     // MARK: Playing
@@ -450,7 +476,7 @@ final class RetroHostPlayTests: XCTestCase {
         try await settle({ host.shutdowns == 1 }, "the kept host is shut down")
     }
 
-    func testAGameWithoutABiosStaysOnItsErrorScreenAndOffersTheFolder() async throws {
+    func testAGameWithoutABiosStaysOnItsErrorScreenAndAsksForTheFile() async throws {
         let (model, game, _) = try launcher()
         var hosts: [FakePlayHost] = []
         model.openRetroHost = { _, _, _, _ in
@@ -458,17 +484,17 @@ final class RetroHostPlayTests: XCTestCase {
             hosts.append(fake)
             return fake
         }
-        var opened: [URL] = []
-        model.openRetroFolder = { opened.append($0) }
+        var asked: [String] = []
+        model.pickBios = { title in asked.append(title); return nil }
         let host = try await play(model, game) { hosts }
         host.gameStatus = try Self.status(ready: false, ended: true, errorCode: RetroErrorCode.bios)
         await model.retroPlay?.host.refresh()
         let play = try XCTUnwrap(model.retroPlay, "an error stays on its screen")
         XCTAssertEqual(play.problem, .retroHostBiosDetail)
         XCTAssertEqual(TRetro.text(.retroHostBiosDetail),
-                       "No PS1 BIOS was found. Put a BIOS file in the PS1 BIOS folder (Settings › Emulators) and start the game again.")
+                       "No PS1 BIOS was found. Add yours in Settings › Emulators › PS1, then start the game again.")
         XCTAssertTrue(model.handle(.options))
-        XCTAssertEqual(opened.map(\.path), [model.retroFolder.appendingPathComponent("system").path])
+        XCTAssertEqual(asked, ["PS1 BIOS"])
         XCTAssertTrue(model.handle(.select))
         try await settle({ model.retroPlay == nil }, "Enter or Cross goes back to the library")
         XCTAssertEqual(AppModel.retroHostErrorKey("somethingNew"), .retroHostOtherDetail, "a code the launcher does not know")
@@ -505,12 +531,12 @@ final class RetroHostPlayTests: XCTestCase {
         XCTAssertEqual(model.toast?.text, "Screenshots and clips are not available yet for PS1 games in the emulator host.")
 
         // The PS1 emulator is not downloaded while a game plays in it.
-        let row = try XCTUnwrap(model.retroHostDownload.rows(uncheckedHost: false).first)
+        let row = try XCTUnwrap(model.retroHostDownload.rows(uncheckedHost: false, setUpBefore: false).first)
         guard case .action(_, let download) = row.kind else { return XCTFail("an action") }
         model.toast = nil
         download()
         XCTAssertFalse(model.retroHostDownload.downloading, "nothing is asked of GitHub")
-        XCTAssertEqual(model.toast?.text, "Close the PS1 game first, then download the emulator")
+        XCTAssertEqual(model.toast?.text, "Close the game first, then change the emulator")
     }
 
     func testAnotherGameStartingWithThePs1TileStillSelectedEndsTheKeptHost() async throws {
@@ -572,26 +598,20 @@ final class RetroHostPlayTests: XCTestCase {
         return (model, game)
     }
 
-    func testThePs2RowsShowOnlyWhereTheHostHasLrps2AndOpenItsBiosFolder() throws {
+    func testThePs2PageChoosesWhatPs2GamesPlayInOnlyWhereTheHostHasLrps2() throws {
         let (without, _) = try ps2Launcher(lrps2: false)
-        XCTAssertFalse(without.standaloneEmulatorSettings().rows.contains { $0.id.hasPrefix("retro-host-ps2") }, "no LRPS2, no PS2 rows")
+        XCTAssertEqual(without.emulatorRows(.ps2).map(\.id), ["retro-ps2"], "no LRPS2, PCSX2 alone")
+        XCTAssertEqual(without.emulatorRows(.ps2).first?.title, "PCSX2")
         let (model, game) = try ps2Launcher(lrps2: true)
         XCTAssertEqual(model.state(of: game), .needsEmulator, "PCSX2 as before while the setting is off")
-        var rows = model.standaloneEmulatorSettings().rows
-        let toggle = try XCTUnwrap(rows.first { $0.id == "retro-host-ps2" })
-        XCTAssertEqual(toggle.title, "Run PS2 games in the separate host")
-        XCTAssertEqual(toggle.detail, "PS2 games play in this window through the AnyPS5 emulator host instead of PCSX2.")
-        XCTAssertFalse(rows.contains { $0.id == "retro-host-ps2-bios" })
-        model.setRetroHostPs2(true)
+        let rows = model.emulatorRows(.ps2)
+        XCTAssertEqual(rows.map(\.id), ["retro-host-unchecked", "emulator-bios", "emulator-choice", "retro-ps2"])
+        guard case .choice(let options, 1, let set) = rows[2].kind else { return XCTFail("a choice, PCSX2 selected") }
+        XCTAssertEqual(options, ["This window", "PCSX2"])
+        set(0)
         XCTAssertEqual(model.state(of: game), .installed(outdated: false), "a PS2 disc needs no PCSX2 once it plays in the host")
-        rows = model.standaloneEmulatorSettings().rows
-        let bios = try XCTUnwrap(rows.first { $0.id == "retro-host-ps2-bios" })
-        XCTAssertEqual(bios.title, "PS2 BIOS folder")
-        var opened: [URL] = []
-        model.openRetroFolder = { opened.append($0) }
-        guard case .action(_, let open) = bios.kind else { return XCTFail("an action") }
-        open()
-        XCTAssertEqual(opened.map(\.path), [model.retroFolder.appendingPathComponent("system/pcsx2/bios").path])
+        XCTAssertEqual(model.emulatorStatus(.ps2), "Add your PS2 BIOS to finish")
+        XCTAssertEqual(model.retroBios(.ps2)?.folder.path, model.retroFolder.appendingPathComponent("system/pcsx2/bios").path)
     }
 
     func testAPs2DiscStartsOnLrps2WithItsOwnSavesAndOptions() async throws {
@@ -615,7 +635,7 @@ final class RetroHostPlayTests: XCTestCase {
         XCTAssertNil(start["initialDisc"])
     }
 
-    func testAPs2GameOnAHostWithoutPs2SaysItNeedsUpdatingAndAMissingBiosOffersItsFolder() async throws {
+    func testAPs2GameOnAHostWithoutPs2SaysItNeedsUpdatingAndAMissingBiosAsksForItsFile() async throws {
         let (model, game) = try ps2Launcher(lrps2: true)
         model.setRetroHostPs2(true)
         var hosts: [FakePlayHost] = []
@@ -640,10 +660,10 @@ final class RetroHostPlayTests: XCTestCase {
         host.gameStatus = try Self.status(ready: false, ended: true, errorCode: RetroErrorCode.bios)
         await model.retroPlay?.host.refresh()
         XCTAssertEqual(model.retroPlay?.problem, .retroHostPs2BiosDetail)
-        var opened: [URL] = []
-        model.openRetroFolder = { opened.append($0) }
+        var asked: [String] = []
+        model.pickBios = { title in asked.append(title); return nil }
         XCTAssertTrue(model.handle(.options))
-        XCTAssertEqual(opened.map(\.path), [model.retroFolder.appendingPathComponent("system/pcsx2/bios").path])
+        XCTAssertEqual(asked, ["PS2 BIOS"])
     }
 
     // MARK: The Graphics page, as on Windows and Linux (Desktop's test/ui/retro_host_play_test.dart and retro_host_ps2_test.dart after #183)

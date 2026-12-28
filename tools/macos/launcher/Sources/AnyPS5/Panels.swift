@@ -129,6 +129,7 @@ extension AppModel {
         case .showcaseEdit: return [PanelCategory(id: "showcase", title: TL.text(.showcaseEdit), symbol: "pin", rows: showcaseRows())]
         case .profileTheme: return [PanelCategory(id: "profile-theme", title: TL.text(.profileTheme), symbol: "paintpalette", rows: profileThemeRows())]
         case .studio: return [PanelCategory(id: "studio", title: T.text(.themeStudio), symbol: "wand.and.stars", rows: studioRows())]
+        case .emulator: return [PanelCategory(id: "emulator", title: TRetro.text(.retroEmulators), symbol: "opticaldisc", rows: emulatorRows(emulatorPage))]
         case .friends: return [PanelCategory(id: "friends", title: T.text(.friendsTitle), symbol: "person.2", rows: friendRows())]
         case .party: return [PanelCategory(id: "party", title: T.text(.partyTitle), symbol: "person.3", rows: partyRows())]
         case .notifications: return [PanelCategory(id: "notifications", title: TS.text(.notifTitle), symbol: "bell", rows: notificationRows())]
@@ -473,7 +474,7 @@ extension AppModel {
             PanelCategory(id: "about", title: T.text(.about), symbol: "info.circle", rows: about),
         ]
         // Settings › Emulators while Emulator games is on, before About, as on Windows and Linux.
-        if listsRetroGames { categories.insert(standaloneEmulatorSettings(), at: categories.count - 1) }
+        if listsRetroGames { categories.insert(emulatorSettings(), at: categories.count - 1) }
         // Restore All, the last row of each section with preferences of its own (SettingsSectionReset.swift).
         return categories.map { category in
             guard Self.settingsSectionsWithReset.contains(category.id) else { return category }

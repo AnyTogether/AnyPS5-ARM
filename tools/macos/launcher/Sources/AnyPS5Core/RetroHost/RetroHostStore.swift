@@ -333,6 +333,19 @@ public struct RetroHostStore: Sendable {
         }
     }
 
+    /// Deletes the installed host, and everything beside it, and first the one an update left in
+    /// `host.old`, which `RetroHostRelease.restore` would otherwise put back. Stop the host first.
+    public func remove() throws {
+        let manager = FileManager.default
+        do {
+            for found in [URL(fileURLWithPath: folder.path + ".old"), folder] where manager.fileExists(atPath: found.path) {
+                try manager.removeItem(at: found)
+            }
+        } catch {
+            throw RetroHostDownloadError(.badLayout, error.localizedDescription)
+        }
+    }
+
     /// One file of a release into `folder`, going on from what an earlier try kept (and tried
     /// again by itself, DownloadRetry), then checked against its size and `sha256`. A file that
     /// does not match is deleted.

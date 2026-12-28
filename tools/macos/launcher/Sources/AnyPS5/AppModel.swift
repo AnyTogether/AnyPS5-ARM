@@ -133,12 +133,16 @@ struct Preferences: Codable, Equatable {
     var retroEmulators: [String: String]?
     /// Settings › Emulators › Show as folders: a console's games in one tile on Home; nil means off.
     var showRetroFolders: Bool?
-    /// Settings › Emulators › Run PS1 games in the separate host: a PS1 disc plays in the
-    /// launcher's window through the emulator host (RetroHostPlay.swift); nil means off. It acts
-    /// only where a host is found.
+    /// Settings › Emulators › PS1 › Play PS1 games in › This window, on once its emulator is set up:
+    /// a PS1 disc plays in the launcher's window through the emulator host (RetroHostPlay.swift)
+    /// instead of DuckStation; nil means off. It acts only where a host is found.
     var retroHostPs1: Bool?
-    /// Settings › Emulators › Run PS2 games in the separate host, shown only where the host has
-    /// LRPS2 beside it; nil means off.
+    /// Whether the PS1 page's own emulator is set up: set up, and not removed since, whichever
+    /// emulator `retroHostPs1` has PS1 games play in. The host can be there for PS2 alone. nil in a
+    /// file saved before it was kept, until the host next changes (`RetroHostDownloads.ps1SetUp`).
+    var retroHostPs1SetUp: Bool?
+    /// Settings › Emulators › PS2 › Play PS2 games in › This window, on once its emulator is set up;
+    /// nil means off. It acts only where the host has LRPS2 beside it.
     var retroHostPs2: Bool?
     /// The emulator host's volume in percent and whether it is muted, as the player last set them
     /// in the game's menu; nil for 100 and not muted. Every PS1 game in the host starts with them.
@@ -294,6 +298,8 @@ enum Overlay: Equatable {
     /// The themes on this Mac and on the Hub, and the Theme Studio.
     case themes
     case studio
+    /// Settings › Emulators › PS1, PS2 or PS3 (EmulatorPages.swift): `emulatorPage`'s setup.
+    case emulator
     /// Friends on AnyTogether.
     case friends
     /// Someone's AnyTogether profile, the user's own or a friend's.
@@ -620,6 +626,14 @@ final class AppModel: ObservableObject {
     /// Asks for an emulator's application or program in place of the file panel (the tests);
     /// nil from it when the choice was given up.
     var pickEmulator: ((String) throws -> URL?)?
+    /// Asks for a console's BIOS file in place of the file panel (the tests); nil from it when the
+    /// choice was given up.
+    var pickBios: ((String) -> URL?)?
+    /// A BIOS is being chosen, checked or copied (EmulatorPages.swift): no second one meanwhile.
+    var choosingBios = false
+    /// The console whose page `Overlay.emulator` shows, and the panel Back goes to from there.
+    @Published var emulatorPage = RetroPlatform.ps1
+    var emulatorReturn: ProfileReturn?
     /// The program each chosen emulator starts, by the path chosen (StandaloneEmulators.swift).
     var emulatorPrograms: [String: URL] = [:]
     /// Where the downloaded emulator host lives (RetroHostDownload.swift); the tests give a folder
@@ -675,8 +689,6 @@ final class AppModel: ObservableObject {
     var retroHostCheckPending = false
     /// The PS1 BIOS and memory cards, in retro/ of the launcher's own folder; the tests give theirs.
     var retroFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AnyPS5/retro")
-    /// Opens a folder in Finder; the tests record it instead.
-    var openRetroFolder: ((URL) -> Void)?
     /// A game or an emulator plays, or one is starting, or a PS1 game plays in the emulator host.
     var playing: Bool { running != nil || emulator != nil || starting != nil || retroPlay != nil }
     /// The game playing, a PS5 game, a disc in its emulator, or a PS1 game in the emulator host
@@ -2590,7 +2602,7 @@ final class AppModel: ObservableObject {
         if familyPrimaryAction(game) { return }
         switch state(of: game) {
         case .needsEmulator:
-            if let platform = game.retro?.platform { chooseStandaloneEmulator(platform) }
+            if let platform = game.retro?.platform { openEmulator(platform) }
         case .installed where game.retro != nil:
             play(game)
         case .installed:
@@ -3068,7 +3080,7 @@ final class AppModel: ObservableObject {
 
     private func startStandalone(_ game: Game, _ disc: RetroDisc) {
         guard !playing else { return }
-        guard let program = standaloneEmulator(disc.platform) else { return chooseStandaloneEmulator(disc.platform) }
+        guard let program = standaloneEmulator(disc.platform) else { return openEmulator(disc.platform) }
         guard StandaloneEmulator.discThere(disc, folder: game.folder) else { return show(TRetro.text(.retroDiscMoved), symbol: "opticaldisc") }
         Sounds.shared.play(.select)
         emulatorTurn += 1
@@ -4012,7 +4024,7 @@ final class AppModel: ObservableObject {
         panelRow = 0
         panelInRows = next == .gameSettings || next == .confirmUninstall || next == .controls || next == .updateChoice || next == .crashReport || next == .noSpace
             || next == .joinBlocked || next == .joinOrHost
-            || next == .updateRequired || next == .gameFiles
+            || next == .updateRequired || next == .gameFiles || next == .emulator
         // The controls panel opens on its first key, below the hint.
         if next == .controls {
             panelRow = 1
