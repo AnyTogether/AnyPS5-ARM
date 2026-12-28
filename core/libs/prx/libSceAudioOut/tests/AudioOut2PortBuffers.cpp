@@ -293,7 +293,7 @@ void TestAdvanceBurstRetainsEveryGrain() {
 void TestPushingThreadWaitsForAdvance() {
     const auto first = Grain(0.01f);
     const auto second = Grain(0.02f);
-    const auto played = Play([&](AudioOut2ContextHandle context, AudioOut2PortHandle port) {
+    auto played = Play([&](AudioOut2ContextHandle context, AudioOut2PortHandle port) {
         SetData(port, first.data());
         Require(sceAudioOut2ContextAdvance(context) == 0);
         Require(sceAudioOut2ContextPush(context, 1) == 0);
@@ -312,6 +312,11 @@ void TestPushingThreadWaitsForAdvance() {
         pusher.join();
         Require(waited);
     }, true);
+    Require(played.size() >= first.size() + second.size());
+    const auto gap = played.begin() + static_cast<std::ptrdiff_t>(first.size());
+    const auto last = played.end() - static_cast<std::ptrdiff_t>(second.size());
+    Require(std::all_of(gap, last, [](float sample) { return sample == 0.0f; }));
+    played.erase(gap, last);
     RequirePlayed(played, {&first, &second});
 }
 
