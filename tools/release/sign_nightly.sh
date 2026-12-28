@@ -53,8 +53,18 @@ command -v gh >/dev/null || { echo "sign_nightly: gh is needed" >&2; exit 1; }
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/files" "$scratch/signed"
-gh release download "$tag" --repo "$repo" --dir "$scratch/files"
-rm -f "$scratch/files/SHA256SUMS" "$scratch/files/SHA256SUMS.sig"
+gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' > "$scratch/assets"
+# One file at a time, so that a connection that drops costs that file only.
+while IFS= read -r name; do
+    case "$name" in SHA256SUMS|SHA256SUMS.sig) continue ;; esac
+    try=1
+    until gh release download "$tag" --repo "$repo" --dir "$scratch/files" --pattern "$name" --clobber < /dev/null; do
+        [ "$try" -lt 5 ] || { echo "sign_nightly: cannot download $name of $tag" >&2; exit 1; }
+        echo "sign_nightly: download $try of $name failed; trying again" >&2
+        sleep $((try * 20))
+        try=$((try + 1))
+    done
+done < "$scratch/assets"
 set -- "$scratch"/files/*
 [ -f "$1" ] || { echo "sign_nightly: $tag has no files" >&2; exit 1; }
 echo "signing $# files of $tag:"

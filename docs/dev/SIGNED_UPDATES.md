@@ -115,13 +115,12 @@ nothing:
 
 ```sh
 tools/release/nightly_mac.sh --dry-run    # what it would sign
-tools/release/nightly_mac.sh [<tag>]      # default: today's and yesterday's nightlies (UTC)
+tools/release/nightly_mac.sh [<tag>]      # default: the newest nightlies of the last 7 days
 tools/release/nightly_mac.sh --install    # the daily launchd agent
 ```
 
-It signs the newest AnyPS5-ARM nightly of today or yesterday, and the upstream nightlies and
-AnyPS5 Desktop nightlies of today or yesterday, unless `SHA256SUMS` already lists every file. For
-each it runs `sign_nightly.sh` and then `verify.sh --signature-only`. An AnyPS5-ARM nightly
+It signs the newest AnyPS5-ARM nightly, the newest upstream nightly and the newest AnyPS5 Desktop
+nightly of the last 7 days (UTC), unless `SHA256SUMS` already lists every file. For each it runs `sign_nightly.sh` and then `verify.sh --signature-only`. An AnyPS5-ARM nightly
 without the Mac files is signed as it is, for Windows and Linux. If the files come later, the next
 run signs it again.
 
@@ -130,7 +129,7 @@ The signing scripts come from origin/main of a small clone of its own in
 checkout: launchd agents are refused access to `~/Desktop`, so nothing it uses may live there.
 
 It does nothing, and tries again the next day, when less than 6 GB of disk is free or a game is
-running. With no nightly of today or yesterday it exits quietly.
+running. With no nightly of the last 7 days it exits quietly.
 
 `--install` copies the script to `~/Library/Application Support/AnyPS5/nightly-mac/` and loads the
 launchd agent `net.anytogether.anyps5.nightly-mac`
@@ -141,7 +140,8 @@ Each scheduled run replaces the installed copy with origin/main's `nightly_mac.s
 main. Check the agent with `launchctl print gui/$(id -u)/net.anytogether.anyps5.nightly-mac`.
 
 CI's scheduled runs have started hours after their 02:23 UTC cron, so the 04:45 run usually
-finds the previous day's nightly; that is why it also takes yesterday's.
+finds the previous day's nightly. It looks back 7 days, so a nightly whose signing failed (a
+download is tried 5 times) or was skipped is signed by a later run.
 
 ## What the launchers check
 
